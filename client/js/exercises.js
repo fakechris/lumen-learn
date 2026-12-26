@@ -2,7 +2,7 @@
  * Post-session exercises view (课后习题).
  *
  * fill_blank    -> inline input inside the stem, graded semantically server-side
- * single_choice -> 2x2 option cards with shape icons, local compare + explanation
+ * single_choice -> 2x2 option cards with shape icons, server grading + explanation
  * interactive   -> sandboxed widget above the options, then choose
  */
 import { renderMarkdownInto, escapeHtml } from "./markdown.js";
@@ -21,7 +21,7 @@ export class ExerciseView {
     this.index = 0;
     this.courseId = null;
     this.sessionId = null;
-    this.results = new Map(); // exercise_id -> { correct, feedback }
+    this.results = new Map(); // exercise object -> { correct, feedback }
     $("exClose").addEventListener("click", () => this.close());
     $("exPrev").addEventListener("click", () => this.go(-1));
     $("exNext").addEventListener("click", () => this.go(1));
@@ -41,6 +41,25 @@ export class ExerciseView {
       const data = res.ok ? await res.json() : { exercises: [] };
       for (const ex of data.exercises || []) items.push({ ...ex, _session: sid });
     }
+    return this.startItems(courseId, items, onDone);
+  }
+
+  async review(courseId, cards, onDone) {
+    const bySession = new Map();
+    for (const sid of new Set(cards.map(c => c.session_id))) {
+      const res = await fetch(`/api/v1/courses/${courseId}/sessions/${sid}/exercises`);
+      if (!res.ok) throw new Error("练习加载失败");
+      bySession.set(sid, (await res.json()).exercises);
+    }
+    const items = cards.map(c => {
+      const ex = bySession.get(c.session_id).find(e => e.exercise_id === c.exercise_id);
+      if (!ex || ex.stem !== c.stem) throw new Error("题目已更新，请刷新课程");
+      return { ...ex, _session: c.session_id, review_id: c.review_id };
+    });
+    return this.startItems(courseId, items, onDone);
+  }
+
+  startItems(courseId, items, onDone) {
     this.items = items;
     this.courseId = courseId;
     this.onDone = onDone || null;
@@ -54,7 +73,7 @@ export class ExerciseView {
 
   close() {
     this.root.classList.remove("open");
-    if (this.onDone && this.results.size) {
+    if (this.onDone && (this.results.size || this.items[0]?.review_id)) {
       const correct = [...this.results.values()].filter((r) => r.correct).length;
       this.onDone(correct / this.items.length);
       this.onDone = null;
@@ -72,8 +91,8 @@ export class ExerciseView {
 
   render() {
     const ex = this.current();
-    const done = this.results.get(ex.exercise_id);
-    $("exKind").textContent = KIND_LABEL[ex.kind] || ex.kind;
+    const done = this.results.get(ex);
+    $("exKind").textContent = (ex.review_id ? "复习 · " : "") + (KIND_LABEL[ex.kind] || ex.kind);
     $("exCounter").textContent = `${this.index + 1} / ${this.items.length}`;
 
     // stem (with inline blank for fill_blank)
@@ -116,7 +135,7 @@ export class ExerciseView {
         card.className = "ex-option";
         card.innerHTML = `<span class="shape s${i}">${SHAPES[i] || "•"}</span><span class="txt">${escapeHtml(text)}</span><span class="num">${i + 1}</span>`;
         if (done) {
-          if (i === ex.correct_index) {
+          if (i === done.correct_index) {
             card.classList.add("correct");
             const ok = document.createElement("span");
             ok.className = "mark ok";
@@ -181,19 +200,30 @@ export class ExerciseView {
 
   async check() {
     const ex = this.current();
-    const body = { course_id: this.courseId, session_id: ex._session || this.sessionId, exercise_id: ex.exercise_id };
+    if (this.pending || this.results.has(ex)) return;
+    const body = { review_id: ex.review_id, course_id: this.courseId, session_id: ex._session || this.sessionId, exercise_id: ex.exercise_id };
     if (ex.kind === "fill_blank") body.answer_text = $("exBlank").value.trim();
     else body.answer_index = this.selected;
+    if (ex.kind === "fill_blank" && !body.answer_text) { $("exBlank").focus(); return; }
+    this.pending = true;
     $("exCheck").disabled = true;
     $("exCheck").textContent = "判卷中…";
     try {
       const res = await fetch("/api/v1/grade", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
       const data = await res.json();
-      this.results.set(ex.exercise_id, { ...data, answer_text: body.answer_text, answer_index: body.answer_index });
+      if (!res.ok) throw new Error(data.detail || "判题失败，请重试");
+      if (this.items.includes(ex)) this.results.set(ex, { ...data, answer_text: body.answer_text, answer_index: body.answer_index });
+    } catch (e) {
+      if (ex === this.current()) {
+        $("exVerdict").textContent = e.message;
+        $("exCheck").disabled = false;
+      }
+      return;
     } finally {
+      this.pending = false;
       $("exCheck").textContent = "检查";
     }
-    this.render();
+    if (ex === this.current()) this.render();
   }
 
   async readAloud() {
