@@ -601,7 +601,7 @@ async def answer_entry_diagnosis(course_id: str, session_id: str, req: Diagnosis
         hurdle = getattr(outline, "cognitive_hurdle", "") or ""
         confirm_q = {"question": gate.question, "options": [o.text for o in gate.options],
                      "step_id": gate.step_id, "hurdle": hurdle}
-    diagnosis = {"accuracy": accuracy, "n": len(asked)}
+    diagnosis = {"accuracy": accuracy, "n": len(asked), "confirm_available": gate is not None}
     if req.confirm is not None:
         if not gate:
             raise HTTPException(409, "no eligible confirmation question")
@@ -610,8 +610,7 @@ async def answer_entry_diagnosis(course_id: str, session_id: str, req: Diagnosis
     learner = _learner_id(request, response)
     profile = db.profile(course_id, learner)
     entry = decide_level(db, course_id, session_id, prereqs, profile.get("level"), diagnosis=diagnosis)
-    reason = "暂无可用的核心确认题，按教案讲" if eligible and not gate and entry.needs_diagnosis else entry.reason
-    return {"level": entry.level, "reason": reason, "accuracy": round(accuracy, 2), "n": len(asked),
+    return {"level": entry.level, "reason": entry.reason, "accuracy": round(accuracy, 2), "n": len(asked),
             "needs_confirm": confirm_q is not None, "confirm_question": confirm_q, "evidence": entry.evidence}
 
 
