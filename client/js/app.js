@@ -4,6 +4,7 @@
  * Consumes the action stream over WebSocket, drives the board and the
  * audio clock, and sends acks / answers / interjections back.
  */
+import { installBoardSelection } from "./board-selection.js";
 import { WhiteboardSocket } from "./ws.js";
 import { AudioClock, charsAtMs } from "./audio-clock.js";
 import { Whiteboard } from "./board.js";
@@ -215,6 +216,8 @@ class App {
     this.suspended = null;
     this.interject = null;
     this.clock.stop();
+    this.resetSelection();
+    $("interjectBox").classList.remove("open");
     this.board.clear();
     this.speakText.clear();
     this.pendingDecos.clear();
@@ -223,6 +226,7 @@ class App {
     this.interject = null;
     this.currentStep = null;
     this.setSubtitle("");
+    $("askRow").inert = false;
     $("askRow").innerHTML = "";
     $("nextSessionHint").style.display = "none";
     $("exerciseHint").style.display = "none";
@@ -418,6 +422,9 @@ class App {
     if (data.llm === false) { this.toast("费曼回合需要配置 LLM；当前服务端没有模型 key"); return; }
     this.fm = { courseId, sessionId, round: 0, max: data.max_rounds };
     $("feynmanView").classList.add("open");
+    $("fmInput").disabled = $("fmSend").disabled = $("fmDone").disabled = false;
+    $("fmSend").style.display = $("fmInput").style.display = "";
+    $("fmDone").style.display = "none";
     $("fmLog").innerHTML = "";
     $("fmVerdict").innerHTML = "";
     $("fmInput").value = "";
@@ -435,31 +442,78 @@ class App {
     el.scrollIntoView({ block: "nearest" });
   }
 
+  async feynmanRequest(action, body) {
+    const fm = this.fm;
+    if (fm.busy) return;
+    fm.busy = true;
+    $("fmInput").disabled = $("fmSend").disabled = $("fmDone").disabled = true;
+    try {
+      const res = await fetch(`/api/v1/courses/${fm.courseId}/sessions/${fm.sessionId}/feynman/${action}`,
+        { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+      if (!res.ok) throw new Error("request failed");
+      const data = await res.json();
+      if (fm === this.fm) return data;
+    } catch {
+      if (fm === this.fm) this.toast("本次请求未完成，请重试", true);
+    } finally {
+      fm.busy = false;
+      if (fm === this.fm) $("fmInput").disabled = $("fmSend").disabled = $("fmDone").disabled = false;
+    }
+  }
+
   async feynmanSend() {
     const text = $("fmInput").value.trim();
     if (!text) return;
+    const data = await this.feynmanRequest("turn", { explanation: text });
+    if (!data) return;
     $("fmInput").value = "";
     this.fmAdd("me", text);
-    const { courseId, sessionId } = this.fm;
-    const res = await fetch(`/api/v1/courses/${courseId}/sessions/${sessionId}/feynman/turn`,
-      { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ explanation: text }) });
-    if (!res.ok) { this.fmAdd("buddy", "（费曼回合需要配置 LLM，当前无法追问）"); return; }
-    const data = await res.json();
     this.fm.round = data.round;
     $("fmRound").textContent = `${data.round} / ${data.max_rounds}`;
-    if (data.question) this.fmAdd("buddy", data.question);
-    if (data.done) { $("fmSend").style.display = "none"; $("fmDone").style.display = ""; }
+    if (!data.done && data.question) this.fmAdd("buddy", data.question);
+    $("fmDone").style.display = "";
+    if (data.done) $("fmSend").style.display = $("fmInput").style.display = "none";
   }
 
   async feynmanSummary() {
-    const { courseId, sessionId } = this.fm;
-    const res = await fetch(`/api/v1/courses/${courseId}/sessions/${sessionId}/feynman/summary`, { method: "POST" });
-    if (!res.ok) { this.toast("总结失败"); return; }
-    const data = await res.json();
-    $("fmVerdict").innerHTML = `<div class="fm-summary">${escapeHtml(data.summary || "")}</div>`;
-    this.markProgress(sessionId, { feynman: true });
-    $("fmDone").style.display = "none";
-    $("fmSend").style.display = "";
+    const data = await this.feynmanRequest("summary");
+    if (!data) return;
+    const verdict = $("fmVerdict");
+    verdict.textContent = data.summary;
+    const labels = { correct: "讲对了", incorrect: "需要纠正", unclear: "还需说明" };
+    const turns = $("fmLog").querySelectorAll(".me");
+    for (const m of data.marks || []) {
+      const button = document.createElement("button");
+      button.className = "fm-mark " + m.status;
+      button.textContent = `第 ${m.turn} 轮 · ${labels[m.status]}\n「${m.quote}」\n${m.note}`
+        + (m.snippet ? "\n对照板书 · " + m.snippet : "");
+      button.onclick = () => {
+        const turn = turns[m.turn - 1];
+        if (!turn) return;
+        const chars = [...turn.textContent];
+        const end = m.start + [...m.quote].length;
+        if (chars.slice(m.start, end).join("") !== m.quote) return;
+        turns.forEach(t => { t.textContent = t.textContent; });
+        const hit = document.createElement("mark");
+        hit.textContent = m.quote;
+        turn.replaceChildren(chars.slice(0, m.start).join(""), hit, chars.slice(end).join(""));
+        hit.scrollIntoView({ block: "nearest" });
+      };
+      verdict.append(button);
+    }
+    for (const gap of data.missing || []) {
+      const item = document.createElement("div");
+      item.textContent = "试着补充 · " + gap;
+      verdict.append(item);
+    }
+    if (!data.marks?.length) verdict.append("（未获得可核对的原话批注）");
+    this.markProgress(this.fm.sessionId, { feynman: true });
+    $("fmDone").style.display = $("fmSend").style.display = $("fmInput").style.display = "none";
+    const retry = document.createElement("button");
+    retry.className = "pill btn";
+    retry.textContent = "再讲一遍";
+    retry.onclick = () => this.feynmanOpen(this.fm.courseId, this.fm.sessionId);
+    verdict.append(retry);
   }
 
   // ------------------------------------------------------------------ ui
@@ -472,6 +526,24 @@ class App {
     $("exerciseHint").addEventListener("click", () => this.exercises.open(this.course.course_id, this.sessionId));
     $("playPauseBtn").addEventListener("click", () => this.togglePause());
     $("speedBtn").addEventListener("click", () => this.cycleSpeed());
+    this.selector = installBoardSelection(this.board.canvas, selection => {
+      this.resetSelection();
+      this.interject.selection = selection;
+      $("boardQuote").textContent = "「" + selection.quote + "」 ×";
+      $("boardQuote").hidden = false;
+      $("interjectInput").placeholder = "直接发送，或补充你的问题";
+      $("interjectInput").focus();
+    }, message => this.toast(message, true));
+    $("boardQuote").onclick = () => this.resetSelection();
+    $("circleText").onclick = () => {
+      const active = $("circleText").getAttribute("aria-pressed") === "true";
+      this.resetSelection();
+      if (active) return;
+      this.selector.start();
+      $("circleText").setAttribute("aria-pressed", "true");
+      $("circleText").textContent = "取消圈选";
+      this.toast("在同一行板书文字上拖出椭圆，圈住想问的部分");
+    };
     $("interjectBtn").addEventListener("click", () => this.beginInterject());
     armImeGuard($("interjectInput"));
     $("interjectInput").addEventListener("keydown", (e) => {
@@ -665,7 +737,8 @@ class App {
     // the session's own first board is the hook; live/review boards (ids ≥ 100000) keep their titles
     const isHook = this.firstBoardPending && m.step_id < 100000;
     this.noteKind(m.title && !isHook ? m.title : "板书");
-    this.board.addBoard({ uid: m.board_uid, title: m.title, markdown: m.board_content, layout: m.layout, gate: m.reveal_gate_step, hook: isHook });
+    const card = this.board.addBoard({ uid: m.board_uid, title: m.title, markdown: m.board_content, layout: m.layout, gate: m.reveal_gate_step, hook: isHook });
+    card.el.sourceBoard = m;
     if (m.step_id < 100000) this.firstBoardPending = false;
     this.zoom = 1;
     this.progress = JSON.parse(localStorage.getItem("hk_progress") || "{}"); // courseId/sessionId -> {started, finished, score}
@@ -830,14 +903,24 @@ class App {
 
   // ------------------------------------------------------------------ interjection
 
+  resetSelection() {
+    this.selector.clear();
+    if (this.interject) delete this.interject.selection;
+    $("circleText").setAttribute("aria-pressed", "false");
+    $("circleText").textContent = "圈选板书";
+    $("boardQuote").hidden = true;
+    $("interjectInput").placeholder = "讲到这里有什么疑问？回车发送，Esc 取消";
+  }
+
   beginInterject() {
     if (this.interject || this.state === "idle") return;
     const offset = Math.round(this.clock.currentMs);
     // Suspend the main narration; the detour is a mini lesson that reuses the same action handlers.
     this.suspended = this.currentPlay
-      ? { start: this.currentPlay.start, ms: offset, stepId: this.currentPlay.stepId, play: this.currentPlay }
+      ? { start: this.currentPlay.start, ms: offset, paused: this.state === "paused", stepId: this.currentPlay.stepId, play: this.currentPlay }
       : null;
     this.clock.stop();
+    $("askRow").inert = true;
     this.syncTransportControls();
     this.ws.send({ type: "interject_start", step_id: this.currentStep, offset_ms: offset });
     this.interject = { id: null, bubble: null, text: "", done: false };
@@ -847,10 +930,12 @@ class App {
   }
 
   sendInterject() {
-    const text = $("interjectInput").value.trim();
+    const selection = this.interject?.selection;
+    const text = $("interjectInput").value.trim() || (selection ? "能解释一下圈出的这部分吗？" : "");
     if (!text || !this.interject) return;
     $("interjectBox").classList.remove("open");
-    this.addBubble("student", text);
+    this.resetSelection();
+    this.addBubble("student", selection ? "「" + selection.quote + "」" + text : text);
     this.interject.bubble = this.addBubble("tutor", "正在准备岔路讲解…", { streaming: true, kind: "岔路" });
     this.interject.question = text;
     // show the detour in the keypoints list as a sub-item of the current point
@@ -858,10 +943,11 @@ class App {
     this.keypoints.splice(idx + 1, 0, { step_id: -1, title: `岔路：${text.slice(0, 18)}`, detour: true });
     this.renderKeypoints(this.suspended?.stepId ?? null);
     this.setSubtitle("", false);
-    this.ws.send({ type: "interject_question", text });
+    this.ws.send({ type: "interject_question", text, selection });
   }
 
   cancelInterject() {
+    this.resetSelection();
     $("interjectBox").classList.remove("open");
     if (!this.interject) return;
     this.interject = null;
@@ -875,7 +961,7 @@ class App {
   on_interject_audio() {}
 
   on_interject_done(m) {
-    if (!this.interject) return;
+    if (!this.interject || (this.interject.id && this.interject.id !== m.interject_id)) return;
     const b = this.interject.bubble;
     if (b) {
       b.streaming = false;
@@ -889,6 +975,7 @@ class App {
   }
 
   resumeSuspended() {
+    $("askRow").inert = false;
     const s = this.suspended;
     this.suspended = null;
     if (s) {
@@ -896,6 +983,7 @@ class App {
       this.currentPlay = this.lastPlay = s.play || { stepId: s.stepId, start: s.start };
       this.renderKeypoints(s.stepId);
       s.start(s.ms);
+      if (s.paused) this.clock.pause();
       this.syncTransportControls();
     } else if (this.state === "paused") this.clock.resume();
   }
@@ -978,6 +1066,14 @@ class App {
         box.innerHTML = `<div class="t">${escapeHtml(s.title)} <span class="meta">${s.estimated_duration_min} 分钟</span> ${tags}</div>
           <div class="meta">目标：${escapeHtml(s.learning_goal)}</div>
           <div class="meta"><b>误区：</b>${escapeHtml(s.cognitive_hurdle || "—")}</div>`;
+        const kind = document.createElement("select");
+        kind.setAttribute("aria-label", "教学任务");
+        for (const [key, label] of Object.entries({ "": "沿用教案", concept: "理解原理", problem: "独立解题",
+          practice: "动手实践", history: "理解脉络", recall: "回忆应用" })) {
+          kind.add(new Option(label, key, false, key === (s.lesson_kind || "")));
+        }
+        kind.onchange = () => { s.lesson_kind = kind.value || null; };
+        box.append("教学任务 ", kind);
         s.segments.forEach((seg, i) => {
           const row = document.createElement("div");
           row.className = "plan-seg";

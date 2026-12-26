@@ -315,9 +315,19 @@ class InterjectStart(BaseModel):
     offset_ms: int = 0
 
 
+class BoardSelection(BaseModel):
+    """Unicode code point offset into the original board markdown."""
+    board_uid: int
+    page_id: str
+    step_id: int
+    start: int = Field(ge=0)
+    quote: str = Field(min_length=1, max_length=180)
+
+
 class InterjectQuestion(BaseModel):
     type: Literal["interject_question"] = "interject_question"
     text: str
+    selection: Optional[BoardSelection] = None
 
 
 class InterjectResume(BaseModel):

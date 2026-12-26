@@ -517,3 +517,41 @@ async def test_pipeline_precomputes_compressed_variants(two_session_package, tmp
     made = sorted(os.listdir(str(tmp_path / "course_r" / "variants")))
     assert made == ["sess_1_1_compressed.json", "sess_1_3_compressed.json", "sess_2_1_compressed.json"]  # define, derive, derive
     await pipeline.add_variants("course_r", roots=[str(tmp_path)], only={"sess_2"})              # cached → no rebuild
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", [{}, {"page_id": "other"}, {"start": 1}, {"board_uid": 404},
+                                    {"step_id": 999}, {"quote": "forged"}])
+async def test_question_uses_only_sent_board_text(package, tmp_path, monkeypatch, change):
+    from src.protocol.actions import PauseSession, parse_client_message
+
+    store, _ = package
+    t = FakeTransport()
+    rt = make_runtime(t, store, tmp_path)
+    captured = []
+
+    async def detour(ctx, question, course_id, session_id):
+        captured.append((ctx.boards[-1], question))
+        return SessionScript(session_id=session_id, course_id=course_id, title="T", steps=[])
+
+    rt.tutor.llm = object()
+    monkeypatch.setattr(rt.tutor, "detour_script", detour)
+    try:
+        await rt.handle(StartSession(course_id="course_x", session_id="sess_1"))
+        board = await t.wait_for("board")
+        await rt.handle(PauseSession())
+        await rt.handle(InterjectStart())
+        selection = {k: board[k] for k in ("board_uid", "page_id", "step_id")}
+        selection.update(start=0, quote="A")
+        await rt.handle(parse_client_message(dict(type="interject_question", text="why",
+                                                  selection={**selection, **change})))
+        await t.wait_for("interject_done")
+        assert ("error" in t.types()) == bool(change)
+        if change:
+            assert not captured
+        else:
+            assert "选区「A」" in captured[0][0] and captured[0][1] == "why"
+        await rt.handle(InterjectResume())
+        assert rt.state == "paused"
+    finally:
+        await rt.close()
