@@ -147,10 +147,14 @@ class QuestionSpec(BaseModel):
     options: List[str] = Field(default_factory=list)
     correct_index: Optional[int] = None
     misconceptions: List[Optional[str]] = Field(default_factory=list)
+    replies: List[str] = Field(default_factory=list)
     explanation: Optional[str] = None
 
     @model_validator(mode="after")
     def _check(self) -> "QuestionSpec":
+        if self.replies and (self.mode != "choice" or len(self.replies) != len(self.options)
+                             or any(not reply.strip() or len(reply) > 180 for reply in self.replies)):
+            raise ValueError("provide one short reply per choice")
         if self.mode == "choice":
             if not 2 <= len(self.options) <= 4:
                 raise ValueError("choice question needs 2-4 options")

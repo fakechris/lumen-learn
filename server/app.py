@@ -32,7 +32,7 @@ from src.llm.client import make_client
 from src.llm.usage import GLOBAL_LEDGER
 from src.obs.db import get_db
 from src.settings import Settings
-from src.protocol.actions import ConnectionEstablished, ErrorMessage, parse_client_message
+from src.protocol.actions import Ask, ConnectionEstablished, ErrorMessage, parse_client_message
 from src.runtime.session_runtime import SessionRuntime
 from src.runtime.tutor import LiveTutor
 from src.tts.engine import choose_engine
@@ -251,11 +251,9 @@ async def get_session(course_id: str, session_id: str):
     if not session:
         raise HTTPException(404, "session not found")
     data = session.model_dump(mode="json")
-    for a in data.get("actions", []):
-        if a.get("type") == "ask":
-            a["correct_index"] = None
-            for opt in a.get("options", []):
-                opt["misconception"] = None
+    for i, action in enumerate(session.actions):
+        if isinstance(action, Ask):
+            data["actions"][i] = action.for_student().model_dump(mode="json")
     for ex in data.get("exercises", []):
         ex.pop("correct_index", None)
         ex.pop("answer", None)
@@ -585,7 +583,7 @@ async def answer_entry_diagnosis(course_id: str, session_id: str, req: Diagnosis
     if req.confirm is not None:
         # the confirmation item is the session's first gate question — grade it directly
         sess = store.get_session(course_id, session_id)
-        gate = next((a for a in (sess.actions if sess else []) if a.type == "ask" and a.correct_index is not None), None)
+        gate = next((a for a in (sess.actions if sess else []) if a.type == "ask" and not a.prediction and a.correct_index is not None), None)
         diagnosis["confirm_correct"] = (gate is not None and req.confirm == gate.correct_index)
     db = get_db(OUTPUT_ROOT)
     learner = _learner_id(request, response)
@@ -928,6 +926,8 @@ class WsTransport:
     async def send(self, message: BaseModel) -> None:
         async with self._lock:
             try:
+                if isinstance(message, Ask):
+                    message = message.for_student()
                 await self.ws.send_text(json.dumps(message.model_dump(mode="json"), ensure_ascii=False))
             except (WebSocketDisconnect, RuntimeError):
                 pass

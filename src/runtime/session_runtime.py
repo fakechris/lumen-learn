@@ -28,7 +28,7 @@ from src.content.store import CourseStore
 from src.llm.usage import GLOBAL_LEDGER
 from src.tts.align import synthesize_aligned
 from src.protocol.actions import (
-    ACK_REQUIRED, ActionStepComplete, Ask, ClientMessage, ErrorMessage, InterjectAudio, InterjectDone, LevelUpdate, SkipStep,
+    ACK_REQUIRED, ActionStepComplete, Ask, ChoiceResult, ClientMessage, ErrorMessage, InterjectAudio, InterjectDone, LevelUpdate, SkipStep,
     InterjectQuestion, InterjectReady, InterjectResume, InterjectStart, InterjectText, KeypointRef, PauseSession, Ping, Pong,
     QuestionAnswers, ResponseComplete, ResumeSession, SessionReady, SetTtsConfig, Speak, StartSession, Status,
     TtsSegment,
@@ -68,7 +68,7 @@ class SessionRuntime:
         self.tts_speed = 1.0
         self.current_step_id: Optional[int] = None
         self._acks: Dict[int, asyncio.Event] = {}
-        self._answers: Dict[int, asyncio.Future] = {}
+        self._answers: Dict[int, tuple[Ask, asyncio.Future]] = {}
         self._resume = asyncio.Event()
         self._resume.set()
         self._main_task: Optional[asyncio.Task] = None
@@ -98,8 +98,18 @@ class SessionRuntime:
             if ev:
                 ev.set()
         elif isinstance(msg, QuestionAnswers):
-            fut = self._answers.get(msg.step_id)
-            if fut and not fut.done():
+            pending = self._answers.get(msg.step_id)
+            if pending and not pending[1].done():
+                ask, fut = pending
+                if msg.skip_prediction:
+                    valid = ask.prediction and msg.answer_index is None and msg.answer_text is None
+                elif ask.mode == "choice":
+                    valid = msg.answer_index is not None and 0 <= msg.answer_index < len(ask.options)
+                else:
+                    valid = bool((msg.answer_text or "").strip())
+                if not valid:
+                    await self.transport.send(ErrorMessage(message="请按当前题目重新作答。"))
+                    return
                 fut.set_result(msg)
         elif isinstance(msg, SkipStep):
             await self._skip_step(msg.step_id)
@@ -331,17 +341,18 @@ class SessionRuntime:
     # ------------------------------------------------------------------ #
 
     async def _wait_answer(self, ask: Ask) -> Optional[QuestionAnswers]:
-        await self._set_state("awaiting_answer")
         fut: asyncio.Future = asyncio.get_event_loop().create_future()
-        self._answers[ask.step_id] = fut
+        self._answers[ask.step_id] = (ask, fut)
         try:
+            await self._set_state("awaiting_answer")
             return await asyncio.wait_for(fut, timeout=self.answer_timeout_s)
         except asyncio.TimeoutError:
             return None
         finally:
-            self._answers.pop(ask.step_id, None)
-            if self.state == "awaiting_answer":
-                await self._set_state("teaching")
+            if self._answers.get(ask.step_id) == (ask, fut):
+                self._answers.pop(ask.step_id)
+                if self.state == "awaiting_answer":
+                    await self._set_state("teaching")
 
     async def _re_ask(self, ask: Ask) -> Ask:
         """Send the same question again under a fresh live step id."""
@@ -350,11 +361,30 @@ class SessionRuntime:
         await self.transport.send(again)
         return again
 
+    async def _predict(self, ask: Ask) -> None:
+        answer = await self._wait_answer(ask)
+        if answer is None:
+            return
+        index = None if answer.skip_prediction else answer.answer_index
+        choice = ask.options[index] if index is not None and 0 <= index < len(ask.options) else None
+        if ask.correct_index is None or not 0 <= ask.correct_index < len(ask.options):
+            raise ValueError("prediction needs a valid result")
+        reveal = ask.options[ask.correct_index].text
+        feedback = choice.reply if choice and choice.reply else ask.explanation or ""
+        self.ctx.transcript.append(f"学生预测：{choice.text}" if choice else "学生跳过预测")
+        await self.transport.send(ChoiceResult(step_id=ask.step_id, prediction=True,
+                                               selected=index if choice else None,
+                                               reveal=reveal, feedback=feedback))
+        await self._narrate_live(f"揭晓结果：{reveal}。{feedback}")
+
     async def _handle_ask(self, ask: Ask, owner_step: Optional[int] = None) -> None:
         """Gate + misconception-directed remediation (INV-510; SYSTEM_DESIGN §10.4):
         the picked option's misconception tag chooses the method (targeted re-tell,
         parallel re-check), clarify runs first on low confidence, two layers or the
         time budget end in an explicit park — 放行不计为学会."""
+        if ask.prediction and ask.mode == "choice":
+            await self._predict(ask)
+            return
         import time as _time
 
         from src.content.teaching_policy import TIME_BUDGET_S, decide_misconception_action
@@ -371,8 +401,12 @@ class SessionRuntime:
             if current.mode == "choice" and answer.answer_index is not None:
                 chosen = current.options[answer.answer_index].text if 0 <= answer.answer_index < len(current.options) else "?"
                 self.ctx.transcript.append(f"学生：选择了「{chosen}」")
-                feedback = await self.tutor.feedback_for_choice(self.ctx, current, answer.answer_index)
                 correct = current.correct_index is not None and answer.answer_index == current.correct_index
+                idx = answer.answer_index
+                prepared = current.options[idx].reply if 0 <= idx < len(current.options) else None
+                await self.transport.send(ChoiceResult(step_id=current.step_id, prediction=False,
+                                                       selected=idx, correct=correct, feedback=prepared or ""))
+                feedback = prepared or await self.tutor.feedback_for_choice(self.ctx, current, idx)
                 self._gates[1] += 1
                 self._gates[0] += int(correct)
                 # retries of the ORIGINAL gate share one evidence identity (INV-507 重试不涨分);

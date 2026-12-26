@@ -133,10 +133,12 @@ def compile_session(script: SessionScript, audio: Dict[int, StepAudio],
                                       master_concept_description=step.reward.description))
         if step.question:
             q = step.question
-            opts = [AskOption(text=t, misconception=(q.misconceptions[i] if i < len(q.misconceptions) else None))
+            opts = [AskOption(text=t, misconception=(q.misconceptions[i] if i < len(q.misconceptions) else None),
+                              reply=q.replies[i] if q.replies else None)
                     for i, t in enumerate(q.options)]
             actions.append(Ask(step_id=sid(), mode=q.mode, question=q.question, options=opts,
-                               correct_index=q.correct_index, explanation=q.explanation))
+                               correct_index=q.correct_index, explanation=q.explanation,
+                               prediction=step.beat == "poe" and q.mode == "choice"))
 
     actions.append(Done(step_id=sid()))
     return CompiledSession(session_id=script.session_id, course_id=script.course_id, title=script.title,

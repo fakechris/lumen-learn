@@ -56,7 +56,7 @@ PLAN_SYSTEM = """你是一名认知科学与课程设计专家，要把讲义写
    - beat：这一段的教学动作，取 hook（钩子）/ analogy（类比）/ poe（先猜后看）/ define（定义）/ derive（推导）/ worked_example（例题）/ contrast（对比）/ counterexample（反例）/ apply（应用）/ recap（回顾）。按课型选择顺序，最后用 recap 回顾。
    - media_brief：图/教具/流程图必须展示什么（board 留空）
    - figure_id：media 为 reference_figure 时填教材图的 id
-   - ask：这一段结尾要不要抛一个预测题（每课 2~3 段为 true，最后一段 false）
+   - ask：这一段结尾要不要提问。poe 必须提问，下一段再观察并解释现象，其他提问用于检查理解（每课 2~3 段为 true，最后一段 false）
    - source_sections：依据的小节 id（只能用给出的 id）
 
 # 课型

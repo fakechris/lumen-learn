@@ -176,8 +176,9 @@ async def run_session(store: CourseStore, llm, course_id: str, session_id: str, 
                 else:
                     a = await student.answer_choice(transport.sent, m)
                     correct = m.get("correct_index") is not None and a["choice"] == m["correct_index"]
-                    gates.append({"step": m["step_id"], "choice": a["choice"], "correct": correct, "confused": a["confused"],
-                                  "beat": gate_beats.get(m["step_id"])})
+                    if not m.get("prediction"):
+                        gates.append({"step": m["step_id"], "choice": a["choice"], "correct": correct,
+                                      "confused": a["confused"], "beat": gate_beats.get(m["step_id"])})
                     if allow_interrupt and a["confused"] and a["question"] and interrupted < 1:
                         interrupted += 1
                         await rt.handle(InterjectStart(step_id=m["step_id"]))
@@ -253,7 +254,7 @@ async def auto_diagnose(store: CourseStore, llm, student: "Student", course_id: 
     if accuracy == 1.0 and len(answers) >= 3:
         # the real flow confirms with the session's own hurdle gate before going fast
         sess = store.get_session(course_id, session_id)
-        gate = next((a for a in (sess.actions if sess else []) if a.type == "ask" and a.correct_index is not None), None)
+        gate = next((a for a in (sess.actions if sess else []) if a.type == "ask" and not a.prediction and a.correct_index is not None), None)
         if gate is not None:
             a = await student.answer_choice([], {"question": gate.question, "options": [{"text": o.text} for o in gate.options]})
             diagnosis["confirm_correct"] = a["choice"] == gate.correct_index

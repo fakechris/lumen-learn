@@ -89,6 +89,7 @@ class Graph(BaseModel):
 class AskOption(BaseModel):
     text: str
     misconception: Optional[str] = None
+    reply: Optional[str] = None
 
 
 class Ask(BaseModel):
@@ -101,6 +102,13 @@ class Ask(BaseModel):
     options: List[AskOption] = Field(default_factory=list)
     correct_index: Optional[int] = None
     explanation: Optional[str] = None
+    prediction: bool = False
+
+    def for_student(self) -> "Ask":
+        return self.model_copy(update={
+            "correct_index": None, "explanation": None,
+            "options": [AskOption(text=o.text) for o in self.options],
+        })
 
 
 class NewColumn(BaseModel):
@@ -193,6 +201,17 @@ ACK_REQUIRED = {"tts_segment", "board", "graph", "illustration", "generated_anim
 # --------------------------------------------------------------------------- #
 # Non-action server -> client messages
 # --------------------------------------------------------------------------- #
+
+class ChoiceResult(BaseModel):
+    """Sent only after the student commits to a choice or skips a prediction."""
+    type: Literal["choice_result"] = "choice_result"
+    step_id: int
+    prediction: bool
+    selected: Optional[int] = None
+    correct: Optional[bool] = None
+    reveal: Optional[str] = None
+    feedback: str = ""
+
 
 class LevelUpdate(BaseModel):
     """The play policy in force for this learner (sent at start and whenever it changes)."""
@@ -307,6 +326,7 @@ class QuestionAnswers(BaseModel):
     step_id: int
     answer_index: Optional[int] = None
     answer_text: Optional[str] = None
+    skip_prediction: bool = False
 
 
 class InterjectStart(BaseModel):

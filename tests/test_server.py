@@ -214,3 +214,20 @@ def test_entry_diagnosis_endpoint_places_from_accuracy(client):
         data = r.json()
         assert data["level"] in ("standard", "fast", "novice") and data["n"] >= 1
     assert client.post("/api/v1/courses/nope/sessions/sess_1/entry/answer", json={"answers": []}).status_code == 404
+
+
+def test_ws_withholds_answer_until_choice(client):
+    with client.websocket_connect("/api/v1/whiteboard/ws") as ws:
+        ws.send_json(dict(type="start_session", course_id="course_demo", session_id="sess_1"))
+        for _ in range(24):
+            m = ws.receive_json()
+            if m["type"] in ("board", "tts_segment", "new_page"):
+                ws.send_json(dict(type="action_step_complete", step_id=m["step_id"]))
+            if m["type"] == "ask":
+                assert m["correct_index"] is None and m["explanation"] is None
+                assert all(not o["reply"] and not o["misconception"] for o in m["options"])
+                ws.send_json(dict(type="question_answers", step_id=m["step_id"], answer_index=1))
+            if m["type"] == "choice_result":
+                assert m["selected"] == 1 and m["correct"] is not None
+                return
+        pytest.fail("no choice result")

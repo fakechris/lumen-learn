@@ -52,3 +52,11 @@ def test_board_selection_tracks_compiled_page():
     ])
     session = compile_session(script, {}, "authored")
     assert [a.page_id for a in session.actions if a.type == "board"] == ["page-1", "page-2"]
+
+
+@pytest.mark.parametrize("replies", [["one"], ["", "ok"], ["ok", "a" * 181]])
+def test_choice_feedback_requires_one_short_reply_per_option(replies):
+    from src.protocol.session import QuestionSpec
+
+    with pytest.raises(ValueError, match="short reply"):
+        QuestionSpec(question="Q", options=["A", "B"], correct_index=1, replies=replies)
