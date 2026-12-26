@@ -99,6 +99,11 @@ def compile_session(script: SessionScript, audio: Dict[int, StepAudio],
         a = audio.get(idx) or StepAudio(None, 0, 0, 0)
         w = step.widget
         if w is not None:
+            if w.lab:
+                if step.beat == "poe" and step.question:
+                    raise ValueError("place the interactive lab after the prediction")
+                from src.content.widget_generator import render_lab
+                w = w.model_copy(update={"html": render_lab(w)})
             board_uid += 1
             if w.kind == "mermaid" and w.mermaid:
                 actions.append(Graph(step_id=sid(), board_uid=board_uid, title=w.title, mermaid=w.mermaid,

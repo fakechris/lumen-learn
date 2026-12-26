@@ -226,12 +226,25 @@ def plan_text(plan: WidgetPlan) -> str:
             f"预期现象：{plan.expected}")
 
 
+def render_lab(spec: WidgetSpec) -> str:
+    """Only validated numeric settings and a fixed discriminator enter the template."""
+    from pathlib import Path
+    import json
+
+    if not spec.lab or spec.kind != "explorable":
+        raise ValueError("expected a configured lab")
+    template = Path(__file__).with_name("interactive_lab.html").read_text(encoding="utf-8")
+    return template.replace("__LAB_CONFIG__", json.dumps(spec.lab.model_dump(), allow_nan=False))
+
+
 async def generate_widget_html(spec: WidgetSpec, llm: LLMClient, attempts: int = 2,
                                feedback: Optional[str] = None, problems: Optional[list] = None,
                                plan_first: bool = True) -> Optional[str]:
     """Generate HTML for an explorable/threejs widget. Returns None on failure.
     `feedback` carries a runtime problem from a previous render check; `problems`
     (if given) collects the reason of every failed attempt for diagnostics."""
+    if spec.lab:
+        return render_lab(spec)
     if spec.kind == "mermaid":
         return None
     if spec.html and not feedback:

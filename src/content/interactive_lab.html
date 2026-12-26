@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="zh-CN" data-system-fonts>
+<head>
+<meta charset="utf-8">
+<style>
+* { box-sizing:border-box }
+body { margin:0; background:#fcfbf7; color:#193243; font:14px/1.4 system-ui,sans-serif; font-variant-numeric:tabular-nums }
+main { max-width:760px; height:100vh; margin:auto; padding:14px 18px; display:flex; flex-direction:column; gap:8px }
+header,label { display:flex; align-items:center; gap:10px }
+header { padding-right:30px; justify-content:space-between; font-weight:650 }
+button { color:#23577a; border:1px solid #bed4db; border-radius:20px; padding:4px 12px; background:white; cursor:pointer }
+svg { flex:1; min-height:90px; width:100%; font:600 16px system-ui; fill:#184957 }
+output { padding:7px; background:#e2f2ef; color:#105957; text-align:center; border-radius:9px; font-size:16px }
+input { min-width:50px; flex:1; accent-color:#087c79; cursor:ew-resize }
+label span { min-width:72px; text-align:right; font-weight:600 }
+#controls { display:grid; gap:6px }
+</style>
+</head>
+<body>
+<main>
+<header><span id="name"></span><button id="reset" type="button">复位</button></header>
+<svg viewBox="0 0 460 188" role="img" aria-labelledby="name">
+  <defs>
+    <pattern id="grid" width="12" height="12" patternUnits="userSpaceOnUse">
+      <path d="M12 0H0V12" fill="none" stroke="#8bbcb9"/>
+    </pattern>
+  </defs>
+  <g id="rectangle" text-anchor="middle">
+    <rect id="shape" fill="#cef0e8" stroke="#087c79" stroke-width="3" rx="2"/>
+    <rect id="cells" fill="url(#grid)"/>
+    <text id="wide"></text><text id="high"></text>
+  </g>
+  <g id="circuit" text-anchor="middle">
+    <g stroke="#204b5b" stroke-width="3" fill="none" stroke-linecap="round">
+      <path d="M80 86V49H188 M272 49H380V145H80V102"/>
+      <path d="M54 86H106 M67 102H93"/>
+      <rect x="188" y="35" width="84" height="28" rx="3" fill="#fee4af"/>
+    </g>
+    <text x="44" y="81">+</text><text x="44" y="114">−</text>
+    <text id="ohms" x="230" y="23"></text><text id="volts" x="142" y="100"></text>
+    <path id="arrow" fill="#087c79" d="M130 42L145 49L130 56Z"/>
+    <text id="amps" x="254" y="104" font-size="23" fill="#087c79"></text>
+    <text x="230" y="176" font-size="13">理想电源 · 单个欧姆电阻</text>
+  </g>
+</svg>
+<output id="readout" aria-live="polite"></output>
+<div id="controls"></div>
+</main>
+<script>
+const config = __LAB_CONFIG__;
+const byId = id => document.getElementById(id);
+const geometry = config.kind === "perimeter";
+const controls = new Map();
+function slider(key, title, unit, min, max, step) {
+  const label = document.createElement("label");
+  const input = document.createElement("input");
+  const value = document.createElement("span");
+  Object.assign(input, {type:"range", id:key, min, max, step, value:config[key]});
+  input.setAttribute("aria-label",title);
+  input.addEventListener("input", draw);
+  label.append(title, input, value);
+  byId("controls").append(label);
+  controls.set(key, {input, value, unit});
+}
+function draw() {
+  const state = {};
+  for (const [key, {input, value, unit}] of controls) {
+    state[key] = input.valueAsNumber;
+    value.textContent = input.value + " " + unit;
+    input.setAttribute("aria-valuetext",value.textContent);
+  }
+  if (geometry) {
+    const w = state.width, h = config.perimeter / 2 - w;
+    const scale = Math.min(48, 140 / Math.max(h,w));
+    const x = 230 - w*scale/2, y = 108 - h*scale/2;
+    for (const id of ["shape","cells"]) {
+      for (const [key,n] of Object.entries({x,y,width:w*scale,height:h*scale})) byId(id).setAttribute(key,n);
+    }
+    for (const [key,n] of Object.entries({x,y,width:scale,height:scale})) byId("grid").setAttribute(key,n);
+    byId("grid").firstElementChild.setAttribute("d", "M"+scale+" 0H0V"+scale);
+    byId("wide").setAttribute("x",230);
+    byId("wide").setAttribute("y",y-10);
+    byId("wide").textContent = w + " cm";
+    byId("high").setAttribute("x",230+w*scale/2+44);
+    byId("high").setAttribute("y",113);
+    byId("high").textContent = h + " cm";
+    byId("readout").textContent = "面积 = "+w+" × "+h+" = "+(w*h)+" cm²";
+  } else {
+    const u = state.voltage, r = state.resistance;
+    const current = +(u/r).toFixed(3);
+    byId("volts").textContent = u + " V";
+    byId("ohms").textContent = r + " Ω";
+    byId("amps").textContent = current + " A";
+    byId("arrow").style.display = u ? "" : "none";
+    byId("readout").textContent = "I = U / R = "+u+" / "+r+(u/r === current ? " = " : " ≈ ")+current+" A";
+  }
+}
+byId(geometry ? "circuit" : "rectangle").remove();
+if (geometry) {
+  byId("name").textContent = "固定周长 · "+config.perimeter+" cm";
+  slider("width","宽度","cm",0.5,config.perimeter/2-0.5,0.5);
+} else {
+  byId("name").textContent = "欧姆定律";
+  slider("voltage","电压","V",0,24,0.5);
+  slider("resistance","电阻","Ω",1,100,1);
+}
+window.hkControl = {
+  set(values) {
+    for (const [key, {input}] of controls) {
+      if (Number.isFinite(values[key])) input.value = values[key];
+    }
+    draw();
+  }
+};
+byId("reset").onclick = () => window.hkControl.set(config);
+draw();
+</script>
+</body>
+</html>

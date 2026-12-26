@@ -30,6 +30,8 @@ class App {
     this.ws = new WhiteboardSocket();
     this.clock = new AudioClock();
     this.board = new Whiteboard($("whiteboardViewport"), $("whiteboardCanvas"));
+    const dock = document.querySelector(".dock");
+    new ResizeObserver(() => this.board.keepWidgetAbove(dock)).observe(dock);
     this.exercises = new ExerciseView();
 
     this.courses = [];
