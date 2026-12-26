@@ -15,7 +15,7 @@ from __future__ import annotations
 
 from typing import Annotated, List, Literal, Optional, Union
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 
 # --------------------------------------------------------------------------- #
@@ -97,15 +97,27 @@ class Ask(BaseModel):
     ``open`` mode expects free text and is judged by the live tutor."""
     type: Literal["ask"] = "ask"
     step_id: int
-    mode: Literal["choice", "open"] = "choice"
+    mode: Literal["choice", "open", "prediction"] = "choice"
     question: str
     options: List[AskOption] = Field(default_factory=list)
     correct_index: Optional[int] = None
     explanation: Optional[str] = None
     prediction: bool = False
 
+    @model_validator(mode="after")
+    def prediction_mode(self):
+        # Old readers must reject new packages instead of grading predictions.
+        if self.mode == "prediction":
+            self.prediction = True
+        elif self.prediction:
+            if self.mode != "choice":
+                raise ValueError("predictions require choices")
+            self.mode = "prediction"
+        return self
+
     def for_student(self) -> "Ask":
         return self.model_copy(update={
+            "mode": "choice" if self.prediction else self.mode,
             "correct_index": None, "explanation": None,
             "options": [AskOption(text=o.text) for o in self.options],
         })

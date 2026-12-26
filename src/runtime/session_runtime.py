@@ -103,7 +103,7 @@ class SessionRuntime:
                 ask, fut = pending
                 if msg.skip_prediction:
                     valid = ask.prediction and msg.answer_index is None and msg.answer_text is None
-                elif ask.mode == "choice":
+                elif ask.mode in ("choice", "prediction"):
                     valid = msg.answer_index is not None and 0 <= msg.answer_index < len(ask.options)
                 else:
                     valid = bool((msg.answer_text or "").strip())
@@ -382,7 +382,7 @@ class SessionRuntime:
         the picked option's misconception tag chooses the method (targeted re-tell,
         parallel re-check), clarify runs first on low confidence, two layers or the
         time budget end in an explicit park — 放行不计为学会."""
-        if ask.prediction and ask.mode == "choice":
+        if ask.prediction:
             await self._predict(ask)
             return
         import time as _time

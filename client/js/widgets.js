@@ -27,7 +27,7 @@ const shimFor = (token) => SHIM_STORAGE + `<script>
   window.addEventListener("unhandledrejection", function(e){ post({ type: "error", message: (e.reason && e.reason.message) || String(e.reason) }); });
   window.addEventListener("message", function(e){
     var d = e.data;
-    if (!d || d.source !== "hk-host-control" || !window.hkControl) return;
+    if (e.source !== parent || !d || d.source !== "hk-host-control" || !window.hkControl) return;
     var fn = window.hkControl[d.op] || (d.op === "set" ? window.hkControl.setState : null);
     try { if (fn) { fn.call(window.hkControl, d.payload); post({ type: "control", op: d.op, ok: true }); } else { post({ type: "control", op: d.op, ok: false }); } } catch (err) { post({ type: "error", message: "control " + d.op + ": " + (err.message || err) }); }
   });

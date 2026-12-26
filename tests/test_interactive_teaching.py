@@ -60,3 +60,14 @@ def test_choice_feedback_requires_one_short_reply_per_option(replies):
 
     with pytest.raises(ValueError, match="short reply"):
         QuestionSpec(question="Q", options=["A", "B"], correct_index=1, replies=replies)
+
+
+async def test_simulator_rejects_empty_open_answer():
+    from tools.sim_student import Student
+
+    class EmptyAnswer:
+        async def complete(self, *args, **kwargs):
+            return '{"answer":"  "}'
+
+    with pytest.raises(ValueError, match="empty open answer"):
+        await Student(EmptyAnswer(), "standard").answer_open([], {"question": "why?"})

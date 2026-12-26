@@ -206,10 +206,10 @@ export class Whiteboard {
 
   /** Reveal every item gated on `stepId`, pacing block reveals across `durationMs`. */
   openGate(stepId, durationMs = 0) {
-    this.activeWidget = null;
     const opened = [];
     for (const item of this.items.values()) {
       if (item.gate === stepId) {
+        if (!opened.length) this.activeWidget = null;
         if (item.kind === "widget") this.activeWidget = item;
         this._reveal(item, durationMs);
         item.gate = null;
