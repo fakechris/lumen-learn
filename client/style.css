@@ -381,3 +381,9 @@ svg.concept-map path.lit { stroke: #c0392b !important; }
   .interject-box.open { flex-wrap: wrap; }
   #interjectInput { order: -1; flex-basis: 100%; }
 }
+
+.ask-row .chip.chosen { border-color: #7c3aed; background: #ede9fe; opacity: 1; }
+.choice-result { max-width: min(680px, 90vw); padding: 12px 18px; border: 1px solid #ddd6fe; border-radius: 14px; background: #fff; line-height: 1.55; color: #334155; overflow-wrap: anywhere; box-shadow: 0 4px 16px #0f172a0d; }
+.choice-result strong { color: #6d28d9; }
+.choice-result.correct strong { color: #047857; }
+.choice-result.retry strong { color: #92400e; }

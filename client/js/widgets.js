@@ -27,7 +27,7 @@ const shimFor = (token) => SHIM_STORAGE + `<script>
   window.addEventListener("unhandledrejection", function(e){ post({ type: "error", message: (e.reason && e.reason.message) || String(e.reason) }); });
   window.addEventListener("message", function(e){
     var d = e.data;
-    if (!d || d.source !== "hk-host-control" || !window.hkControl) return;
+    if (e.source !== parent || !d || d.source !== "hk-host-control" || !window.hkControl) return;
     var fn = window.hkControl[d.op] || (d.op === "set" ? window.hkControl.setState : null);
     try { if (fn) { fn.call(window.hkControl, d.payload); post({ type: "control", op: d.op, ok: true }); } else { post({ type: "control", op: d.op, ok: false }); } } catch (err) { post({ type: "error", message: "control " + d.op + ": " + (err.message || err) }); }
   });
@@ -40,19 +40,21 @@ const shimFor = (token) => SHIM_STORAGE + `<script>
 })();
 </script>`;
 
-const frames = new Map(); // token -> { overlay, status }
+const frames = new Map(); // token -> weak reference to the mounted frame
 let nextToken = 1;
 
 window.addEventListener("message", (ev) => {
   const data = ev.data;
   if (!data || data.source !== "hk-widget") return;
-  const entry = frames.get(data.token);
-  if (!entry) return;
+  const entry = frames.get(data.token)?.deref();
+  if (!entry || ev.source !== entry.iframe.contentWindow) return;
   if (data.type === "error") {
     entry.overlay.textContent = `教具运行出错：${data.message}`;
     entry.overlay.classList.add("visible");
   } else if (data.type === "ready") {
-    entry.status.textContent = "可拖拽旋转";
+    entry.status.textContent = "可操作";
+    entry.ready = true;
+    for (const command of entry.pending.splice(0)) entry.send(command);
   }
 });
 
@@ -60,7 +62,7 @@ window.addEventListener("message", (ev) => {
 const FONT_LINKS = `<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/lxgw-wenkai-lite-webfont@1.7.0/style.css"><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Patrick+Hand&display=swap"><style>:root{--hand:"Patrick Hand","LXGW WenKai Lite","PingFang SC",sans-serif}</style>`;
 
 function injectShim(html, token) {
-  const shim = FONT_LINKS + shimFor(token);
+  const shim = (html.includes('data-system-fonts') ? "" : FONT_LINKS) + shimFor(token);
   const idx = html.search(/<head[^>]*>/i);
   if (idx >= 0) {
     const end = html.indexOf(">", idx) + 1;
@@ -94,11 +96,18 @@ export function createWidgetFrame({ html, title, height = 360 }) {
   fullscreen.addEventListener("click", () => wrap.classList.toggle("fullscreen"));
 
   wrap.append(iframe, status, overlay, fullscreen);
-  frames.set(token, { overlay, status });
+  for (const [key, ref] of frames) if (!ref.deref()) frames.delete(key);
+  const entry = {
+    iframe, overlay, status, ready: false, pending: [],
+    send(command) { iframe.contentWindow?.postMessage(command, "*"); },
+  };
+  frames.set(token, new WeakRef(entry));
   // Teacher-driven control channel (see WidgetControl in the protocol): the
   // audio clock fires op/payload pairs; the guest implements window.hkControl.
   wrap.hkPost = (op, payload) => {
-    try { iframe.contentWindow.postMessage({ source: "hk-host-control", op, payload }, "*"); } catch (e) {}
+    const command = { source: "hk-host-control", op, payload };
+    if (entry.ready) entry.send(command);
+    else entry.pending.push(command);
   };
   return wrap;
 }

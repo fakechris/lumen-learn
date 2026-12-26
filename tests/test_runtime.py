@@ -555,3 +555,52 @@ async def test_question_uses_only_sent_board_text(package, tmp_path, monkeypatch
         assert rt.state == "paused"
     finally:
         await rt.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("prediction,choice", [(True, 0), (True, 1), (True, None), (False, 1), (False, 0)])
+async def test_choice_reveal_and_scoring(package, tmp_path, monkeypatch, prediction, choice):
+    store, compiled = package
+    t = FakeTransport()
+    rt = make_runtime(t, store, tmp_path)
+    rt.session = compiled
+    rt.remediation = False
+    events = []
+    monkeypatch.setattr(rt, "record_evidence", lambda *args, **kw: events.append(args))
+
+    async def no_live_generation(*args):
+        pytest.fail("prepared choice feedback must not need a model")
+
+    monkeypatch.setattr(rt.tutor, "feedback_for_choice", no_live_generation)
+    q = QuestionSpec(question="变长吗？", options=["变长", "不变"], correct_index=1,
+                     replies=["再看绳长", "绳长固定"], explanation="长度守恒")
+    st = StepSpec(spoken_text="看看绳子", beat="poe" if prediction else "apply", question=q)
+    script = SessionScript(session_id="sess_1", course_id="course_x", title="T", steps=[st])
+    ask = next(a for a in compile_session(script, {}, "authored").actions if a.type == "ask")
+    assert ask.prediction is prediction
+    assert all(not opt.reply for opt in ask.for_student().options)
+    assert ask.for_student().correct_index is None and ask.for_student().explanation is None
+    task = asyncio.create_task(rt._handle_ask(ask))
+    try:
+        await t.wait_for("status")
+        invalid = dict(answer_index=99) if prediction else dict(skip_prediction=True)
+        await rt.handle(QuestionAnswers(step_id=ask.step_id, **invalid))
+        assert "error" in t.types() and "choice_result" not in t.types()
+        answer = QuestionAnswers(step_id=ask.step_id, answer_index=choice, skip_prediction=choice is None)
+        await rt.handle(answer)
+        await rt.handle(answer)
+        result = await t.wait_for("choice_result")
+        assert result["selected"] == choice
+        assert result["feedback"] == (q.explanation if choice is None else q.replies[choice])
+        assert result["reveal"] == ("不变" if prediction else None)
+        assert result["correct"] == (None if prediction else choice == 1)
+        audio = await t.wait_for("tts_segment")
+        assert t.types().index("choice_result") < t.types().index("tts_segment")
+        await rt.handle(ActionStepComplete(step_id=audio["step_id"]))
+        await asyncio.wait_for(task, 2)
+        assert t.types().count("choice_result") == 1
+        assert len(events) == (0 if prediction else 1)
+        assert rt._gates == ([0, 0] if prediction else [int(choice == 1), 1])
+    finally:
+        task.cancel()
+        await rt.close()

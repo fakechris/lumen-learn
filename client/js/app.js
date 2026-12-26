@@ -15,7 +15,7 @@ import { armImeGuard, imeBlocksSubmit } from "./ime.js";
 
 const $ = (id) => document.getElementById(id);
 const SPEEDS = [1.0, 1.25, 1.5, 2.0];
-const ASK_HINT = "点击一个选项，或直接输入你的答案 / 提问";
+const ASK_HINT = "选择一项，或举手提问";
 
 const BEAT_LABEL = { hook: "钩子", analogy: "类比", poe: "预测", define: "定义", derive: "推导", worked_example: "例题", contrast: "对比", counterexample: "反例", apply: "应用", recap: "回顾" };
 const AXES = [["memory", "记忆"], ["comprehension", "理解"], ["structure", "结构"], ["application", "应用"]];
@@ -30,6 +30,8 @@ class App {
     this.ws = new WhiteboardSocket();
     this.clock = new AudioClock();
     this.board = new Whiteboard($("whiteboardViewport"), $("whiteboardCanvas"));
+    const dock = document.querySelector(".dock");
+    new ResizeObserver(() => this.board.keepWidgetAbove(dock)).observe(dock);
     this.exercises = new ExerciseView();
 
     this.courses = [];
@@ -816,7 +818,9 @@ class App {
       },
       onEnded: () => finish(false),
     });
+    const result = $("askRow").querySelector(".choice-result");
     const finish = (skipped) => {
+      result?.remove();
       for (const d of decos) if (!d.drawn) this.drawNow(d);
       if (controlUid != null) this.board.tickControls(controlUid, Infinity);
       this.setSubtitle(text, false);
@@ -839,30 +843,37 @@ class App {
     row.innerHTML = "";
     const q = document.createElement("div");
     q.className = "ask-question";
-    q.textContent = m.question;
+    row.dataset.step = String(m.step_id);
+    q.textContent = (m.prediction ? "先猜一猜 · " : "") + m.question;
     row.appendChild(q);
-    this.addBubble("tutor", `❓ ${m.question}`, { kind: "小测" });
+    this.addBubble("tutor", `❓ ${m.question}`, { kind: m.prediction ? "预测" : "小测" });
     const finish = (payload, label) => {
       row.querySelectorAll("button, input").forEach((b) => (b.disabled = true));
       this.addBubble("student", label);
       this.ws.send({ type: "question_answers", step_id: m.step_id, ...payload });
-      setTimeout(() => { if ($("askRow").contains(q)) row.innerHTML = ""; }, 1200);
+      if (m.mode !== "choice") setTimeout(() => { if (row.contains(q)) row.replaceChildren(); }, 1200);
     };
     if (m.mode === "choice") {
       const hint = document.createElement("div");
       hint.className = "ask-hint";
-      hint.textContent = ASK_HINT;
+      hint.textContent = m.prediction ? "预测不计分，选好后一起看结果" : ASK_HINT;
       m.options.forEach((opt, i) => {
         const chip = document.createElement("button");
         chip.className = "chip";
         chip.textContent = opt.text;
         chip.addEventListener("click", () => {
-          if (m.correct_index != null) chip.classList.add(i === m.correct_index ? "correct" : "incorrect");
-          else chip.classList.add("chosen");
+          chip.classList.add("chosen");
           finish({ answer_index: i }, opt.text);
         });
         row.appendChild(chip);
       });
+      if (m.prediction) {
+        const skip = document.createElement("button");
+        skip.className = "pill btn";
+        skip.textContent = "直接看结果";
+        skip.onclick = () => finish({ skip_prediction: true }, "跳过预测");
+        row.appendChild(skip);
+      }
       row.appendChild(hint);
     } else {
       const input = document.createElement("input");
@@ -876,6 +887,25 @@ class App {
       row.appendChild(input);
       input.focus();
     }
+  }
+
+  on_choice_result(m) {
+    const row = $("askRow");
+    if (row.dataset.step !== String(m.step_id)) return;
+    const result = document.createElement("div");
+    result.className = "choice-result";
+    result.setAttribute("role", "status");
+    const title = document.createElement("strong");
+    if (m.prediction) {
+      const chosen = row.querySelector(".chosen");
+      title.textContent = (chosen ? "你的预测 · " + chosen.textContent + "　" : "") + "实际结果 · " + m.reveal;
+    } else {
+      title.textContent = m.correct ? "答对了" : "再想一想";
+      result.classList.add(m.correct ? "correct" : "retry");
+    }
+    result.append(title);
+    if (m.feedback) result.append(document.createElement("br"), m.feedback);
+    row.replaceChildren(result);
   }
 
   on_reward_user(m) {

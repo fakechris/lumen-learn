@@ -30,6 +30,7 @@ export class Whiteboard {
 
   clear() {
     this.canvas.innerHTML = "";
+    this.activeWidget = null;
     this.items.clear();
     this.columns = [];
     this.active = -1;
@@ -208,6 +209,8 @@ export class Whiteboard {
     const opened = [];
     for (const item of this.items.values()) {
       if (item.gate === stepId) {
+        if (!opened.length) this.activeWidget = null;
+        if (item.kind === "widget") this.activeWidget = item;
         this._reveal(item, durationMs);
         item.gate = null;
         opened.push(item);
@@ -244,6 +247,23 @@ export class Whiteboard {
     }
     if (item.x - PAD < left) left = Math.max(0, item.x - PAD);
     vp.scrollTo({ top, left, behavior: "smooth" });
+  }
+
+  // The question and subtitle can grow after the original gate was laid out.
+  keepWidgetAbove(dock) {
+    const el = this.activeWidget?.el;
+    if (!el?.isConnected) return;
+    const vp = this.viewport;
+    const rect = el.getBoundingClientRect();
+    const limit = dock.getBoundingClientRect().top;
+    const shift = Math.min(rect.bottom - limit, rect.top - vp.getBoundingClientRect().top - 8);
+    if (shift <= 0) return;
+    const zoom = this.canvas.getBoundingClientRect().width / this.canvas.offsetWidth;
+    const top = vp.scrollTop + Math.ceil(shift);
+    if (top + vp.clientHeight > vp.scrollHeight) {
+      this.canvas.style.height = Math.ceil((top + vp.clientHeight) / zoom) + "px";
+    }
+    vp.scrollTo({ top, behavior: "instant" });
   }
 
   decorate(uid, deco) {

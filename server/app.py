@@ -32,7 +32,7 @@ from src.llm.client import make_client
 from src.llm.usage import GLOBAL_LEDGER
 from src.obs.db import get_db
 from src.settings import Settings
-from src.protocol.actions import ConnectionEstablished, ErrorMessage, parse_client_message
+from src.protocol.actions import Ask, ConnectionEstablished, ErrorMessage, parse_client_message
 from src.runtime.session_runtime import SessionRuntime
 from src.runtime.tutor import LiveTutor
 from src.tts.engine import choose_engine
@@ -251,14 +251,14 @@ async def get_session(course_id: str, session_id: str):
     if not session:
         raise HTTPException(404, "session not found")
     data = session.model_dump(mode="json")
-    for a in data.get("actions", []):
-        if a.get("type") == "ask":
-            a["correct_index"] = None
-            for opt in a.get("options", []):
-                opt["misconception"] = None
-    for ex in data.get("exercises", []):
-        ex.pop("correct_index", None)
-        ex.pop("answer", None)
+    after_prediction = False
+    for i, action in enumerate(session.actions):
+        if isinstance(action, Ask):
+            after_prediction |= action.prediction
+            data["actions"][i] = action.for_student().model_dump(mode="json")
+        elif after_prediction and action.type == "generated_animation":
+            data["actions"][i].update(html="", controls=[])
+    _hide_keys(data)
     return data
 
 
@@ -267,7 +267,22 @@ async def get_script(course_id: str, session_id: str):
     script = store.get_script(course_id, session_id)
     if not script:
         raise HTTPException(404, "script not found")
-    return script.model_dump(mode="json")
+    data = script.model_dump(mode="json")
+    after_prediction = False
+    for step in data["steps"]:
+        if question := step.get("question"):
+            question.update(correct_index=None, explanation=None, misconceptions=[], replies=[])
+            after_prediction |= step.get("beat") == "poe"
+        if after_prediction:
+            step["widget"] = None
+    _hide_keys(data)
+    return data
+
+
+def _hide_keys(data):
+    for ex in data.get("exercises", []):
+        for key in ("correct_index", "answer", "accepted", "explanation"):
+            ex.pop(key, None)
 
 
 @app.get("/api/v1/courses/{course_id}/sessions/{session_id}/exercises")
@@ -551,7 +566,8 @@ class DiagnosisAnswer(BaseModel):
 
 
 @app.post("/api/v1/courses/{course_id}/sessions/{session_id}/entry/answer")
-async def answer_entry_diagnosis(course_id: str, session_id: str, req: DiagnosisAnswer):
+async def answer_entry_diagnosis(course_id: str, session_id: str, req: DiagnosisAnswer,
+                                 request: Request, response: Response):
     """Place the learner from their cold entry quiz: accuracy <50% → novice,
     <100% (or <3 items) → standard, perfect ≥3 → a confirmation question first,
     passing it → fast. Deterministic; no mastery writes."""
@@ -576,17 +592,20 @@ async def answer_entry_diagnosis(course_id: str, session_id: str, req: Diagnosis
             correct += 1
     accuracy = correct / len(asked) if asked else 0.0
     confirm_q = None
-    if asked and accuracy == 1.0 and len(asked) >= 3 and req.confirm is None:
+    eligible = accuracy == 1.0 and len(asked) >= 3
+    sess = store.get_session(course_id, session_id) if eligible else None
+    gate = next((a for a in (sess.actions if sess else []) if isinstance(a, Ask)
+                 and not a.prediction and a.mode == "choice" and a.correct_index is not None), None)
+    if gate and req.confirm is None:
         outline = next((s for s in course.all_sessions() if s.session_id == session_id), None)
         hurdle = getattr(outline, "cognitive_hurdle", "") or ""
-        confirm_q = {"question": f"确认题（本节核心）：{session_id}",  # rendered from the session's first gate
-                     "hurdle": hurdle}
-    diagnosis = {"accuracy": accuracy, "n": len(asked)}
+        confirm_q = {"question": gate.question, "options": [o.text for o in gate.options],
+                     "step_id": gate.step_id, "hurdle": hurdle}
+    diagnosis = {"accuracy": accuracy, "n": len(asked), "confirm_available": gate is not None}
     if req.confirm is not None:
-        # the confirmation item is the session's first gate question — grade it directly
-        sess = store.get_session(course_id, session_id)
-        gate = next((a for a in (sess.actions if sess else []) if a.type == "ask" and a.correct_index is not None), None)
-        diagnosis["confirm_correct"] = (gate is not None and req.confirm == gate.correct_index)
+        if not gate:
+            raise HTTPException(409, "no eligible confirmation question")
+        diagnosis["confirm_correct"] = req.confirm == gate.correct_index
     db = get_db(OUTPUT_ROOT)
     learner = _learner_id(request, response)
     profile = db.profile(course_id, learner)
@@ -928,6 +947,8 @@ class WsTransport:
     async def send(self, message: BaseModel) -> None:
         async with self._lock:
             try:
+                if isinstance(message, Ask):
+                    message = message.for_student()
                 await self.ws.send_text(json.dumps(message.model_dump(mode="json"), ensure_ascii=False))
             except (WebSocketDisconnect, RuntimeError):
                 pass

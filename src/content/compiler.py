@@ -99,6 +99,11 @@ def compile_session(script: SessionScript, audio: Dict[int, StepAudio],
         a = audio.get(idx) or StepAudio(None, 0, 0, 0)
         w = step.widget
         if w is not None:
+            if w.lab:
+                if step.beat == "poe" and step.question:
+                    raise ValueError("place the interactive lab after the prediction")
+                from src.content.widget_generator import render_lab
+                w = w.model_copy(update={"html": render_lab(w)})
             board_uid += 1
             if w.kind == "mermaid" and w.mermaid:
                 actions.append(Graph(step_id=sid(), board_uid=board_uid, title=w.title, mermaid=w.mermaid,
@@ -133,10 +138,12 @@ def compile_session(script: SessionScript, audio: Dict[int, StepAudio],
                                       master_concept_description=step.reward.description))
         if step.question:
             q = step.question
-            opts = [AskOption(text=t, misconception=(q.misconceptions[i] if i < len(q.misconceptions) else None))
+            opts = [AskOption(text=t, misconception=(q.misconceptions[i] if i < len(q.misconceptions) else None),
+                              reply=q.replies[i] if q.replies else None)
                     for i, t in enumerate(q.options)]
             actions.append(Ask(step_id=sid(), mode=q.mode, question=q.question, options=opts,
-                               correct_index=q.correct_index, explanation=q.explanation))
+                               correct_index=q.correct_index, explanation=q.explanation,
+                               prediction=step.beat == "poe" and q.mode == "choice"))
 
     actions.append(Done(step_id=sid()))
     return CompiledSession(session_id=script.session_id, course_id=script.course_id, title=script.title,

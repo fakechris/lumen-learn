@@ -102,7 +102,10 @@ class Student:
         user = f"课堂记录：\n{self.transcript(sent)}\n\n老师提问：{ask['question']}"
         raw = await self.llm.complete(OPEN_SYSTEM.format(name=self.name, trait=self.trait), user, json_mode=True,
                                       temperature=0.7, purpose="sim_student")
-        return str(extract_json(raw).get("answer") or "")
+        answer = extract_json(raw).get("answer")
+        if not isinstance(answer, str) or not answer.strip():
+            raise ValueError("simulated student returned an empty open answer")
+        return answer.strip()
 
     async def take_item(self, sent: Optional[List[dict]], item) -> int:
         """Answer one post-test item; `sent=None` is the cold pre-test (no lesson seen)."""
@@ -170,14 +173,19 @@ async def run_session(store: CourseStore, llm, course_id: str, session_id: str, 
                 await rt.handle(ActionStepComplete(step_id=m["step_id"]))
             elif t == "ask":
                 if m.get("mode") == "open":
-                    text = await student.answer_open(transport.sent, m)
+                    try:
+                        text = await student.answer_open(transport.sent, m)
+                    except Exception:
+                        await rt.close()
+                        raise
                     gates.append({"step": m["step_id"], "open": True, "answer": text[:60]})
                     await rt.handle(QuestionAnswers(step_id=m["step_id"], answer_text=text))
                 else:
                     a = await student.answer_choice(transport.sent, m)
                     correct = m.get("correct_index") is not None and a["choice"] == m["correct_index"]
-                    gates.append({"step": m["step_id"], "choice": a["choice"], "correct": correct, "confused": a["confused"],
-                                  "beat": gate_beats.get(m["step_id"])})
+                    if not m.get("prediction"):
+                        gates.append({"step": m["step_id"], "choice": a["choice"], "correct": correct,
+                                      "confused": a["confused"], "beat": gate_beats.get(m["step_id"])})
                     if allow_interrupt and a["confused"] and a["question"] and interrupted < 1:
                         interrupted += 1
                         await rt.handle(InterjectStart(step_id=m["step_id"]))
@@ -193,8 +201,15 @@ async def run_session(store: CourseStore, llm, course_id: str, session_id: str, 
                                 break
                         await rt.handle(InterjectResume())
                     await rt.handle(QuestionAnswers(step_id=m["step_id"], answer_index=a["choice"]))
-        if any(m["type"] == "response_complete" or (m["type"] == "error" and m.get("fatal")) for m in transport.sent):
+        failure = next((m for m in transport.sent if m["type"] == "error"), None)
+        if failure:
+            await rt.close()
+            raise RuntimeError(f"simulation failed: {failure['message']}")
+        if any(m["type"] == "response_complete" for m in transport.sent):
             break
+    else:
+        await rt.close()
+        raise TimeoutError("simulation incomplete, no post-test recorded")
     boards = [m for m in transport.sent if m["type"] == "board"]
     variants = sum(1 for b in boards if str(b.get("title") or "").startswith(("换个讲法", "回到先修", "先修回顾")))
     level_msgs = [m for m in transport.sent if m["type"] == "level_update"]
@@ -253,7 +268,7 @@ async def auto_diagnose(store: CourseStore, llm, student: "Student", course_id: 
     if accuracy == 1.0 and len(answers) >= 3:
         # the real flow confirms with the session's own hurdle gate before going fast
         sess = store.get_session(course_id, session_id)
-        gate = next((a for a in (sess.actions if sess else []) if a.type == "ask" and a.correct_index is not None), None)
+        gate = next((a for a in (sess.actions if sess else []) if a.type == "ask" and not a.prediction and a.correct_index is not None), None)
         if gate is not None:
             a = await student.answer_choice([], {"question": gate.question, "options": [{"text": o.text} for o in gate.options]})
             diagnosis["confirm_correct"] = a["choice"] == gate.correct_index

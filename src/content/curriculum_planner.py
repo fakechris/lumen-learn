@@ -36,7 +36,7 @@ log = logging.getLogger(__name__)
 MEDIA_GUIDE = """# 媒介决策指南（每段必须二选一地决定，宁缺毋滥）
 - board：纯定义、推导、术语、清单。板书 + 讲解就够，不配图。
 - illustration：有"结构、对比、流程、数量"的静态概念（2x2 vs 8x8 网格、生物体 vs 社会、协议各方关系图）。写清元素、数量、标注。
-- explorable：有一个**连续参数**、学生动一下能看到**一个量在变**（函数随 x、利率随利用率、抵押率与清算线、参数变了图形怎么变）。写清横轴/纵轴、探针或滑块读什么、预期现象。
+- explorable：有一个**连续参数**、学生动一下能看到**一个量在变**（函数随 x、利率随利用率、抵押率与清算线、参数变了图形怎么变）。写清横轴/纵轴、探针或滑块读什么、预期现象。固定周长改变矩形边长、欧姆定律的理想电阻实验优先安排 explorable，在预测之后的验证段展示。
 - threejs：真正三维的空间关系（向量空间、立体几何、分子结构）。二维能说清的一律不用。
 - reference_figure：教材里已有的图能直接讲（引用 figure_id）。教材有图优先用教材的图。
 - mermaid：多方之间的调用/资金/流程关系（用户→托管者→合约），直接给 mermaid 源码作为 media_brief。
@@ -56,7 +56,7 @@ PLAN_SYSTEM = """你是一名认知科学与课程设计专家，要把讲义写
    - beat：这一段的教学动作，取 hook（钩子）/ analogy（类比）/ poe（先猜后看）/ define（定义）/ derive（推导）/ worked_example（例题）/ contrast（对比）/ counterexample（反例）/ apply（应用）/ recap（回顾）。按课型选择顺序，最后用 recap 回顾。
    - media_brief：图/教具/流程图必须展示什么（board 留空）
    - figure_id：media 为 reference_figure 时填教材图的 id
-   - ask：这一段结尾要不要抛一个预测题（每课 2~3 段为 true，最后一段 false）
+   - ask：这一段结尾要不要提问。poe 必须提问，下一段再观察并解释现象，其他提问用于检查理解（每课 2~3 段为 true，最后一段 false）
    - source_sections：依据的小节 id（只能用给出的 id）
 
 # 课型

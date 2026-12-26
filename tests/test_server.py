@@ -214,3 +214,65 @@ def test_entry_diagnosis_endpoint_places_from_accuracy(client):
         data = r.json()
         assert data["level"] in ("standard", "fast", "novice") and data["n"] >= 1
     assert client.post("/api/v1/courses/nope/sessions/sess_1/entry/answer", json={"answers": []}).status_code == 404
+
+
+def test_ws_withholds_answer_until_choice(client):
+    with client.websocket_connect("/api/v1/whiteboard/ws") as ws:
+        ws.send_json(dict(type="start_session", course_id="course_demo", session_id="sess_1"))
+        for _ in range(24):
+            m = ws.receive_json()
+            if m["type"] in ("board", "tts_segment", "new_page"):
+                ws.send_json(dict(type="action_step_complete", step_id=m["step_id"]))
+            if m["type"] == "ask":
+                assert m["correct_index"] is None and m["explanation"] is None
+                assert all(not o["reply"] and not o["misconception"] for o in m["options"])
+                ws.send_json(dict(type="question_answers", step_id=m["step_id"], answer_index=1))
+            if m["type"] == "choice_result":
+                assert m["selected"] == 1 and m["correct"] is not None
+                return
+        pytest.fail("no choice result")
+
+
+def test_prediction_package_and_student_views(client, monkeypatch):
+    import server.app as module
+    from src.content.compiler import compile_session
+    from src.protocol.actions import Ask
+    from src.protocol.session import SessionScript, StepSpec, QuestionSpec, WidgetSpec
+
+    q = QuestionSpec(question="Q", options=["A", "B"], correct_index=0, replies=["why A", "why B"],
+                     explanation="private")
+    script = SessionScript(course_id="c", session_id="s", title="T", steps=[
+        StepSpec(beat="poe", spoken_text="predict", question=q),
+        StepSpec(spoken_text="check", widget=WidgetSpec(kind="html", html="answer-bearing"))])
+    session = compile_session(script, {})
+    ask = next(a for a in session.actions if isinstance(a, Ask))
+    assert ask.model_dump()["mode"] == "prediction"
+    assert ask.for_student().mode == "choice"
+    monkeypatch.setattr(module.store, "get_session", lambda *_: session)
+    monkeypatch.setattr(module.store, "get_script", lambda *_: script)
+    for path in ("scripts/s", "sessions/s"):
+        res = client.get("/api/v1/courses/c/" + path)
+        assert res.status_code == 200
+        assert all(term not in res.text for term in ("why A", "why B", "private", "answer-bearing"))
+
+
+def test_diagnosis_skips_prediction_gates(client, monkeypatch):
+    import server.app as module
+    import src.content.adaptive as adaptive
+    from src.protocol.actions import Ask
+
+    sess = module.store.get_session("course_demo", "sess_1")
+    key = next(a for a in sess.actions if isinstance(a, Ask))
+    sess.actions = [key.model_copy(update={"prediction": True, "mode": "prediction"})]
+    monkeypatch.setattr(module.store, "get_session", lambda *_: sess)
+    monkeypatch.setattr(adaptive, "diagnosis_questions", lambda *args, **kw:
+                        [{"session_id": "sess_1", "exercise_id": "ex_demo_1"}] * 3)
+    path = "/api/v1/courses/course_demo/sessions/sess_1/entry/answer"
+    req = {"answers": [1]*3}
+    result = client.post(path, json=req).json()
+    assert not result["needs_confirm"] and result["level"] == "standard"
+    assert client.post(path, json={**req, "confirm": 1}).status_code == 409
+    sess.actions.append(key)
+    confirm = client.post(path, json=req).json()["confirm_question"]
+    assert confirm["question"] == key.question and confirm["step_id"] == key.step_id
+    assert client.post(path, json={**req, "confirm": key.correct_index}).json()["level"] == "fast"
