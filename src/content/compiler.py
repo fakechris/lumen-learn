@@ -88,7 +88,7 @@ def compile_session(script: SessionScript, audio: Dict[int, StepAudio],
             board_uid += 1
             board_uids.append(board_uid)
             actions.append(Board(step_id=sid(), board_uid=board_uid, title=b.title, board_content=b.markdown,
-                                 layout=b.layout, reveal_gate_step=speak_step))
+                                 layout=b.layout, page_id=f"page-{page_no}", reveal_gate_step=speak_step))
 
         il = step.illustration
         if il is not None and (il.svg or il.image_url):

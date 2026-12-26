@@ -365,3 +365,19 @@ svg.concept-map path.lit { stroke: #c0392b !important; }
 .entry-q .opts button.wrong { background: #fef2f2; border-color: #fca5a5; }
 .entry-q input { padding: 8px 12px; border: 1px solid var(--line); border-radius: 10px; font: inherit; min-width: 260px; }
 .entry-q .fb { margin-top: 6px; font-size: .88rem; color: #555; }
+
+.canvas.selecting { touch-action: none; user-select: none; cursor: crosshair; }
+.selection-oval { position: fixed; z-index: 90; pointer-events: none; border: 2px solid #7c3aed; border-radius: 50%; background: #8b5cf620; }
+#circleText[aria-pressed="true"] { color: white; background: #6d28d9; }
+#boardQuote { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #5b21b6; }
+#interjectInput { min-width: 0; }
+#fmVerdict { overflow: auto; }
+.fm-mark { background: #f8fafc; padding: 10px; border: 0; border-left: 3px solid #d97706; border-radius: 6px; color: #334155; text-align: left; font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; }
+.fm-mark.correct { border-color: #059669; }
+.fm-mark.incorrect { border-color: #dc2626; }
+.fm-mark:hover, .fm-mark:focus-visible { background: #ede9fe; }
+.fm-log mark { background: #fef08a; }
+@media (max-width: 680px) {
+  .interject-box.open { flex-wrap: wrap; }
+  #interjectInput { order: -1; flex-basis: 100%; }
+}

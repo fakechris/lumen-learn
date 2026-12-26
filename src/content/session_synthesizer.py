@@ -164,7 +164,7 @@ def _apply_plan(steps: List[StepSpec], outline: SessionOutline) -> List[StepSpec
         if seg.beat and not step.beat:
             upd["beat"] = seg.beat
         if seg.media == "board":
-            upd = {"illustration": None, "widget": None}
+            upd.update(illustration=None, widget=None)
         elif seg.media in ("illustration", "reference_figure"):
             upd["widget"] = None
             if seg.media == "reference_figure":
@@ -188,8 +188,19 @@ CHUNK = 3  # segments per generation call; whole-session JSON overflows 8K-token
 SYNTH_TIER = os.getenv("LLM_SYNTH_TIER", "fast")  # "pro" writes better prose but is ~5x slower with reasoning models
 
 
+LESSON_TASKS = {
+    "concept": "从反直觉现象引出机制，请学生用机制解释新现象",
+    "problem": "完整示范后留出关键步骤让学生补全，再让学生独立解变式",
+    "practice": "先完成最小操作，再改变一个条件，要求学生定位失败原因并修复",
+    "history": "从当时已知的约束比较选择，要求学生改变一个条件推演后果",
+    "recall": "建立线索，用不同例子隔开两次主动回忆，最后在真实情境中应用",
+}
+
+
 def _header(outline: SessionOutline, course: CourseStructure) -> str:
-    return (f"课程：{course.title}（受众：{course.target_audience or '未指定'}）\n"
+    task = LESSON_TASKS.get(outline.lesson_kind)
+    strategy = f"全节教学任务（按当前段落分步落实，检查时先让学生作答）：{task}。\n" if task else ""
+    return (f"{strategy}课程：{course.title}（受众：{course.target_audience or '未指定'}）\n"
             f"会话标题：{outline.title}\n教学目标：{outline.learning_goal}\n核心概念：{outline.core_concept}\n"
             f"典型误区：{outline.cognitive_hurdle or '未指定'}\n\n")
 

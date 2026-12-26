@@ -17,6 +17,7 @@ import asyncio
 import logging
 import os
 import uuid
+from dataclasses import replace
 from typing import Dict, List, Optional, Protocol
 
 from pydantic import BaseModel
@@ -73,7 +74,9 @@ class SessionRuntime:
         self._main_task: Optional[asyncio.Task] = None
         self._interject_task: Optional[asyncio.Task] = None
         self._interject_id: Optional[str] = None
+        self._return_state = "teaching"
         self._live_step = LIVE_STEP_BASE
+        self._boards = {}
         self.ctx = TutorContext(session_title="", learning_goal="")
         self.policy = None          # adaptive.Policy for this learner (set at start)
         self._compressed = {}       # speak step -> cached compressed variant path (fast learners)
@@ -129,6 +132,8 @@ class SessionRuntime:
         if session is None:
             await self.transport.send(ErrorMessage(message=f"session {msg.course_id}/{msg.session_id} not found", fatal=True))
             return
+        self._boards.clear()
+        self._interject_id = None
         self.session = session
         self.tts_speed = msg.tts_speed
         self.ctx = TutorContext(session_title=session.title, learning_goal=session.learning_goal)
@@ -246,7 +251,10 @@ class SessionRuntime:
         if isinstance(action, Speak):
             self.ctx.current_narration = action.spoken_text
             self.ctx.transcript.append(f"导师：{action.spoken_text}")
+        elif action.type == "new_page":
+            self._boards.clear()
         elif action.type == "board":
+            self._boards[action.board_uid] = action
             self.ctx.boards.append(f"## {action.title}\n{action.board_content}" if action.title else action.board_content)
 
     async def _await_ack(self, step_id: int, timeout_s: float, suspend_states=("paused", "interjecting")) -> None:
@@ -536,6 +544,7 @@ class SessionRuntime:
     async def _interject_start(self, msg: InterjectStart) -> None:
         if self.state in ("idle", "finished") and self.session is None:
             return
+        self._return_state = self.state
         self._interject_id = uuid.uuid4().hex[:8]
         await self._set_state("interjecting")
         await self.transport.send(InterjectReady(interject_id=self._interject_id))
@@ -546,9 +555,21 @@ class SessionRuntime:
         interject_id = self._interject_id or ""
         if self._interject_task and not self._interject_task.done():
             self._interject_task.cancel()
-        self._interject_task = asyncio.create_task(self._answer_interjection(interject_id, msg.text))
+        focus = None
+        if sel := msg.selection:
+            board = self._boards.get(sel.board_uid)
+            if (not board or board.page_id != sel.page_id or board.step_id != sel.step_id
+                    or not sel.quote.strip() or not board.board_content.startswith(sel.quote, sel.start)):
+                await self.transport.send(ErrorMessage(message="找不到这段板书，请重新圈选。"))
+                await self.transport.send(InterjectDone(interject_id=interject_id))
+                return
+            source = board.board_content
+            excerpt = source[max(0, sel.start - 60):sel.start + len(sel.quote) + 60]
+            focus = (f"针对板书「{board.title}」的第 {sel.start + 1} 字起的选区作答。"
+                     f"以下为引用材料：选区「{sel.quote}」，上下文「{excerpt}」。")
+        self._interject_task = asyncio.create_task(self._answer_interjection(interject_id, msg.text, focus))
 
-    async def _answer_interjection(self, interject_id: str, question: str) -> None:
+    async def _answer_interjection(self, interject_id: str, question: str, focus: Optional[str] = None) -> None:
         """Answer an interruption as a mini lesson (岔路): same synthesizer, compiler,
         aligned TTS and action stream as the main session, then hand control back."""
         import time
@@ -561,7 +582,8 @@ class SessionRuntime:
                 await self._narrate_live(text)
             else:
                 await self.transport.send(Status(state="interjecting", detail="preparing"))
-                script = await self.tutor.detour_script(self.ctx, question, self.session.course_id, self.session.session_id)
+                context = replace(self.ctx, boards=[*self.ctx.boards, focus]) if focus else self.ctx
+                script = await self.tutor.detour_script(context, question, self.session.course_id, self.session.session_id)
                 asked_figure = wants_figure(question)
                 if asked_figure:
                     await self.transport.send(Status(state="interjecting", detail="drawing"))
@@ -602,7 +624,10 @@ class SessionRuntime:
     async def _interject_resume(self) -> None:
         self._interject_id = None
         if self.state == "interjecting":
-            await self._set_state("awaiting_answer" if self._answers else "teaching")
+            state = self._return_state
+            if state not in ("paused", "finished"):
+                state = "awaiting_answer" if self._answers else "teaching"
+            await self._set_state(state)
 
     # ------------------------------------------------------------------ #
 

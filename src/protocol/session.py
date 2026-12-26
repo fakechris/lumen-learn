@@ -45,7 +45,11 @@ class SegmentPlan(BaseModel):
     source_sections: List[str] = Field(default_factory=list)
 
 
+LessonKind = Literal["concept", "problem", "practice", "history", "recall"]
+
+
 class SessionOutline(BaseModel):
+    lesson_kind: Optional[LessonKind] = None
     session_id: str
     title: str
     learning_goal: str

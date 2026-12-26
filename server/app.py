@@ -851,10 +851,15 @@ async def feynman_start(course_id: str, session_id: str, request: Request, respo
         raise HTTPException(404, "session not found")
     key = _feynman_key(learner, course_id, session_id)
     fs = FeynmanSession(topic=session.title, concept_digest=_feynman_digest(course, session_id))
+    compiled = store.get_session(course_id, session_id)
+    if compiled:
+        fs.boards = {a.board_uid: a.board_content[:480] for a in compiled.actions if a.type == "board"}
+        fs.boards = dict(list(fs.boards.items())[:12])
     feynman_sessions[key] = fs
     db = get_db(OUTPUT_ROOT)
     att = db.open_attempt(learner, course_id, session_id) or {}
     attempt_id = att.get("attempt_id") or db.start_attempt(learner, course_id, session_id)
+    fs.attempt_id = attempt_id
     return {"round": 0, "max_rounds": MAX_ROUNDS, "prompt": fs.opening(), "llm": llm is not None,
             "attempt_id": attempt_id}
 
@@ -867,6 +872,13 @@ async def feynman_turn_endpoint(course_id: str, session_id: str, body: dict, req
     fs = feynman_sessions.get(_feynman_key(learner, course_id, session_id))
     if fs is None:
         raise HTTPException(404, "feynman session not started")
+    async with fs.lock:
+        if fs.feedback:
+            raise HTTPException(409, "本轮已总结，请重新开始")
+        return await _submit_explanation(fs, body, course_id, session_id, learner)
+
+
+async def _submit_explanation(fs, body, course_id, session_id, learner):
     if fs.done:
         raise HTTPException(400, "feynman round limit reached; request a summary")
     explanation = str(body.get("explanation") or "").strip()
@@ -887,16 +899,21 @@ async def feynman_summary_endpoint(course_id: str, session_id: str, request: Req
     if fs is None or not fs.rounds:
         raise HTTPException(404, "feynman session has no rounds")
     db = get_db(OUTPUT_ROOT)
-    att = db.latest_attempt(learner, course_id, session_id)
+    async with fs.lock:
+        return await _finish_explanation(fs, db, course_id, session_id, learner)
+
+
+async def _finish_explanation(fs, db, course_id, session_id, learner):
+    att = db.attempt(fs.attempt_id)
     if att and att.get("summary") is not None:
         # idempotent: a repeated summary returns the cached verdict, never re-scores
-        return {"summary": att["summary"], "rounds": len(fs.rounds), "score": att["score"], "cached": True}
+        return {"summary": att["summary"], "rounds": len(fs.rounds), "score": att["score"], "cached": True, **fs.feedback}
     summary, score = await feynman_summary(llm, fs)
     _record_evidence(course_id, session_id, "feynman_summary", None, score, summary[:80], learner,
                      att.get("attempt_id") if att else None)
     if att:
         db.finish_attempt(att["attempt_id"], summary=summary[:500], score=score)
-    return {"summary": summary, "rounds": len(fs.rounds), "score": score}
+    return {"summary": summary, "rounds": len(fs.rounds), "score": score, **fs.feedback}
 
 
 # --------------------------------------------------------------------------- #
