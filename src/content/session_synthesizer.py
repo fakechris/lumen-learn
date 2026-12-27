@@ -64,7 +64,7 @@ SYNTH_SYSTEM = """你是一名苏格拉底式白板导师，要把一个会话�
 0. beat：每步标一个教学动作（教案给了就用教案的），取值 hook / analogy / poe / define / derive / worked_example / contrast / counterexample / apply / recap。不同水平的学生会按 beat 跳过或加深，所以 hook/analogy 不能承载后面必需的定义。每种 beat 的写法：
    - hook：一句让人想往下听的反差或问题，板书只有一行钩子；不下定义。
    - analogy：一个日常隐喻 + 它和概念的一一对应（板书两列对应表或两行）；结尾点破隐喻在哪失效。
-   - poe：先让学生猜（question 放在这步末尾，选项是两种直觉），讲解只铺垫不揭晓。
+   - poe：先让学生猜（question 放在这步末尾，选项是两种直觉），讲解、标题、板书和图只铺垫不揭晓；explanation 给出实际结果与原因，下一步观察验证。
    - define：术语、记号、形状/单位一次说清；板书是定义 + 一个最小例子。
    - derive：一步一个等号，讲解逐行指着板书说"从这一行到下一行做了什么"；decorations 圈出变化的那一项。
    - worked_example：带具体数字走一遍，读数、中间结果都写在板书上；结尾一句"换个数你会算吗"。
@@ -78,8 +78,12 @@ SYNTH_SYSTEM = """你是一名苏格拉底式白板导师，要把一个会话�
 3. decorations：snippet 必须**逐字**出现在该板书 markdown 里（可以是 LaTeX 源码，也可以是中文短语）；trigger_phrase 必须逐字出现在 spoken_text 里。每步 0~2 个。可用 kind：`circle`（红圈）、`highlight`（黄底）、`spotlight`（聚光灯：调暗全页只留该对象）——spotlight 每节课**至多 1 次**，只用在全场最关键的一个对象上，且必须配 trigger_phrase。
 4. illustration：整个会话 1~2 张。kind 默认 "svg"，brief 写清元素、数量、标注文字、左右对比；只有纯场景隐喻（没有精确结构）才用 "image"。caption 一句话。
 5. widget：整个会话最多 1 个，而且**必须直接演示本步板书里的对象**（同一个公式、同一组向量、同一张网格），学生动一下就能回答本步的问题。默认 kind "explorable"（2D Canvas：可以是函数曲线 + 包络/参考线 + 探针读数，也可以是向量/平行四边形/网格/几何变换 + 滑块）。task 写明：画什么、坐标范围、探针或滑块读出什么量、预期现象。如果本步概念没有一个自然的"可探索的量"，就写 null，不要硬凑一条无关的曲线。只有真正三维的概念才用 "threejs"；流程/关系用 "mermaid" 并直接给源码。
+   两个内置实验适用于 explorable 验证段，符合条件时必须传 widget.lab，禁止提前在预测段展示。严格照讲义给初值，只用 set 控制列出的量，省略 html。
+   - 固定周长的矩形（厘米）：lab={"kind":"perimeter","perimeter":12,"width":3}。周长整数4~100，宽度从0.5起、步长0.5、小于半周长。只可调 width。
+   - 理想直流电源串联一个电阻：lab={"kind":"ohm","voltage":6,"resistance":12}。可调 voltage（伏，0~24，步长0.5）和 resistance（欧，1~100 整数）。
+   其他任务或量程不符时省略 lab。
    **老师驱动教具**：给 explorable/threejs 写 `params`（教具暴露的可调参数名，1~3 个，如 probeX、k）和 `controls`（0~3 条）：讲到某句话时把参数推到某个值——`trigger_phrase` 必须逐字出现在本步 spoken_text 里，`payload` 的键只能来自 params。spoken_text 里要明说这一下（"我把探针推到 1.2，看读数"），学生才知道是老师在动。
-6. question：2~3 个步骤末尾各一个单选，2~3 个选项，misconceptions 与 options 一一对应（正确项写 null），explanation 一句话。最后一步不提问。
+6. question：2~3 个步骤末尾各一个单选，2~3 个选项，misconceptions 与 options 一一对应（正确项写 null），explanation 一句话。replies 按选项原顺序逐项给一句口语反馈，每句不超过60字。正确项点明依据，错误项指出具体误解、给线索，不直接报答案。poe 的反馈说明预测与实际现象的联系，不打分。最后一步不提问。
 7. reward：最后一步给 master concept 卡（title + description ≤ 60 字）。
 8. 步骤数 5~7，严格基于讲义内容。
 
@@ -95,7 +99,7 @@ SYNTH_SYSTEM = """你是一名苏格拉底式白板导师，要把一个会话�
   "decorations": [{"kind": "circle", "snippet": "", "board_index": 0, "trigger_phrase": ""}],
   "illustration": {"kind": "svg", "caption": "", "brief": "", "layout": "follow"} ,
   "widget": {"kind": "explorable", "title": "", "task": "", "layout": "follow", "params": ["probeX"], "controls": [{"trigger_phrase": "", "op": "set", "payload": {"probeX": 1.2}}]},
-  "question": {"question": "", "options": ["", ""], "correct_index": 1, "misconceptions": ["", null], "explanation": ""},
+  "question": {"question": "", "options": ["", ""], "correct_index": 1, "misconceptions": ["", null], "replies": ["", ""], "explanation": ""},
   "reward": null}]}
 不需要的字段写 null。
 
@@ -161,10 +165,12 @@ def _apply_plan(steps: List[StepSpec], outline: SessionOutline) -> List[StepSpec
     out = []
     for step, seg in zip(steps, outline.segments):
         upd = {}
-        if seg.beat and not step.beat:
+        if seg.beat:
             upd["beat"] = seg.beat
+        if step.widget and step.widget.lab and seg.media == "explorable" and (seg.beat or step.beat) == "poe":
+            raise ValueError("place the interactive lab after the prediction")
         if seg.media == "board":
-            upd = {"illustration": None, "widget": None}
+            upd.update(illustration=None, widget=None)
         elif seg.media in ("illustration", "reference_figure"):
             upd["widget"] = None
             if seg.media == "reference_figure":
@@ -172,6 +178,8 @@ def _apply_plan(steps: List[StepSpec], outline: SessionOutline) -> List[StepSpec
                 upd["illustration"] = il.model_copy(update={"kind": "reference", "figure_id": seg.figure_id})
         elif seg.media in ("explorable", "threejs", "mermaid"):
             upd["illustration"] = None
+            if step.widget and step.widget.lab and seg.media != "explorable":
+                raise ValueError("lab requires explorable media")
             if step.widget and step.widget.kind != seg.media and seg.media != "mermaid":
                 upd["widget"] = step.widget.model_copy(update={"kind": seg.media})
             if seg.media == "mermaid":
@@ -188,8 +196,19 @@ CHUNK = 3  # segments per generation call; whole-session JSON overflows 8K-token
 SYNTH_TIER = os.getenv("LLM_SYNTH_TIER", "fast")  # "pro" writes better prose but is ~5x slower with reasoning models
 
 
+LESSON_TASKS = {
+    "concept": "从反直觉现象引出机制，请学生用机制解释新现象",
+    "problem": "完整示范后留出关键步骤让学生补全，再让学生独立解变式",
+    "practice": "先完成最小操作，再改变一个条件，要求学生定位失败原因并修复",
+    "history": "从当时已知的约束比较选择，要求学生改变一个条件推演后果",
+    "recall": "建立线索，用不同例子隔开两次主动回忆，最后在真实情境中应用",
+}
+
+
 def _header(outline: SessionOutline, course: CourseStructure) -> str:
-    return (f"课程：{course.title}（受众：{course.target_audience or '未指定'}）\n"
+    task = LESSON_TASKS.get(outline.lesson_kind)
+    strategy = f"全节教学任务（按当前段落分步落实，检查时先让学生作答）：{task}。\n" if task else ""
+    return (f"{strategy}课程：{course.title}（受众：{course.target_audience or '未指定'}）\n"
             f"会话标题：{outline.title}\n教学目标：{outline.learning_goal}\n核心概念：{outline.core_concept}\n"
             f"典型误区：{outline.cognitive_hurdle or '未指定'}\n\n")
 

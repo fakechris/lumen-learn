@@ -13,6 +13,7 @@ import logging
 import os
 import sys
 import uuid
+from datetime import date
 from typing import Dict, List, Optional
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
@@ -28,11 +29,12 @@ from src.content.feynman import FeynmanSession, MAX_ROUNDS, feynman_summary, fey
 from src.content.pipeline import ContentPipeline
 from src.protocol.session import CourseStructure
 from src.content.store import CourseStore
+from src.content import recall
 from src.llm.client import make_client
 from src.llm.usage import GLOBAL_LEDGER
 from src.obs.db import get_db
 from src.settings import Settings
-from src.protocol.actions import ConnectionEstablished, ErrorMessage, parse_client_message
+from src.protocol.actions import Ask, ConnectionEstablished, ErrorMessage, parse_client_message
 from src.runtime.session_runtime import SessionRuntime
 from src.runtime.tutor import LiveTutor
 from src.tts.engine import choose_engine
@@ -251,14 +253,14 @@ async def get_session(course_id: str, session_id: str):
     if not session:
         raise HTTPException(404, "session not found")
     data = session.model_dump(mode="json")
-    for a in data.get("actions", []):
-        if a.get("type") == "ask":
-            a["correct_index"] = None
-            for opt in a.get("options", []):
-                opt["misconception"] = None
-    for ex in data.get("exercises", []):
-        ex.pop("correct_index", None)
-        ex.pop("answer", None)
+    after_prediction = False
+    for i, action in enumerate(session.actions):
+        if isinstance(action, Ask):
+            after_prediction |= action.prediction
+            data["actions"][i] = action.for_student().model_dump(mode="json")
+        elif after_prediction and action.type == "generated_animation":
+            data["actions"][i].update(html="", controls=[])
+    _hide_keys(data)
     return data
 
 
@@ -267,7 +269,22 @@ async def get_script(course_id: str, session_id: str):
     script = store.get_script(course_id, session_id)
     if not script:
         raise HTTPException(404, "script not found")
-    return script.model_dump(mode="json")
+    data = script.model_dump(mode="json")
+    after_prediction = False
+    for step in data["steps"]:
+        if question := step.get("question"):
+            question.update(correct_index=None, explanation=None, misconceptions=[], replies=[])
+            after_prediction |= step.get("beat") == "poe"
+        if after_prediction:
+            step["widget"] = None
+    _hide_keys(data)
+    return data
+
+
+def _hide_keys(data):
+    for ex in data.get("exercises", []):
+        for key in ("correct_index", "answer", "accepted", "explanation"):
+            ex.pop(key, None)
 
 
 @app.get("/api/v1/courses/{course_id}/sessions/{session_id}/exercises")
@@ -275,7 +292,37 @@ async def get_exercises(course_id: str, session_id: str):
     session = store.get_session(course_id, session_id)
     if not session:
         raise HTTPException(404, "session not found")
-    return {"exercises": [e.model_dump(mode="json") for e in session.exercises]}
+    data = {"exercises": [e.model_dump(mode="json") for e in session.exercises]}
+    _hide_keys(data)
+    return data
+
+
+@app.get("/api/v1/courses/{course_id}/recall")
+async def course_recall(course_id: str, request: Request, response: Response):
+    course = store.get_course(course_id)
+    if not course:
+        raise HTTPException(404, "course not found")
+    return recall.queue(get_db(OUTPUT_ROOT), store, course, _learner_id(request, response))
+
+
+class PaperRequest(BaseModel):
+    questions: List[str] = Field(min_length=1, max_length=60)
+
+
+@app.post("/api/v1/courses/{course_id}/papers/analyze")
+async def analyze_papers(course_id: str, req: PaperRequest):
+    from src.content.papers import match_questions
+    course = store.get_course(course_id)
+    if not course:
+        raise HTTPException(404, "course not found")
+    if any(not q.strip() or len(q) > 500 for q in req.questions):
+        raise HTTPException(400, "每题需要 1 到 500 个字符。")
+    if not llm:
+        raise HTTPException(503, "当前未配置模型，请手动归类。")
+    try:
+        return {"sessions": await match_questions(course, req.questions, llm)}
+    except Exception as exc:
+        raise HTTPException(502, "模型匹配失败，请重试或手动归类。") from exc
 
 
 class SnapshotEvent(BaseModel):
@@ -297,6 +344,7 @@ class GradeRequest(BaseModel):
     answer_text: Optional[str] = None
     answer_index: Optional[int] = None
     attempt_id: Optional[str] = None  # INV-506: must belong to the calling learner
+    review_id: Optional[str] = None
     assisted: bool = False            # INV-507: a hint was shown before this answer
     snapshot_events: List[SnapshotEvent] = Field(default_factory=list)  # INV-509 parameter_hunt evidence
 
@@ -309,7 +357,8 @@ async def grade(req: GradeRequest, request: Request, response: Response):
     attempt_id = req.attempt_id
     if attempt_id:
         att = get_db(OUTPUT_ROOT).attempt(attempt_id)
-        if att is None or att["learner_id"] != learner:
+        if (att is None or att["learner_id"] != learner or att["course_id"] != req.course_id
+                or att["session_id"] != req.session_id):
             raise HTTPException(403, "attempt does not belong to this learner")
     else:
         att = get_db(OUTPUT_ROOT).open_attempt(learner, req.course_id, req.session_id)
@@ -320,6 +369,17 @@ async def grade(req: GradeRequest, request: Request, response: Response):
     ex = next((e for e in session.exercises if e.exercise_id == req.exercise_id), None)
     if not ex:
         raise HTTPException(404, "exercise not found")
+    version = recall.item_version(req.course_id, req.session_id, ex)
+    # Outside a live attempt, count the first regular response per calendar day.
+    rid = f"practice:{version}:{attempt_id or date.today().isoformat()}"
+    if req.review_id is not None:
+        events = get_db(OUTPUT_ROOT).exercise_events(req.course_id, learner, (req.session_id, ex.exercise_id))
+        card = recall.schedule(events, version, date.today())
+        if (ex.kind not in recall.REVIEW_KINDS or not req.review_id
+                or not card or card["review_id"] != req.review_id):
+            raise HTTPException(409, "复习进度已变化，请返回课程页刷新。")
+        rid = req.review_id
+        attempt_id = None
     if ex.kind == "parameter_hunt":
         from src.content.gadget_tasks import GadgetTask, Predicate, evaluate_task, grading_snapshot
         if not req.snapshot_events or not ex.task:
@@ -337,11 +397,12 @@ async def grade(req: GradeRequest, request: Request, response: Response):
                 "hint": "" if correct or not ex.widget_hint else ex.widget_hint}
     if ex.kind == "fill_blank":
         correct, feedback = await grade_fill_blank(ex, req.answer_text or "", llm)
-        rid = f"{learner}|{attempt_id or 'na'}|{ex.exercise_id}"
         _record_evidence(req.course_id, req.session_id, ex.kind, correct, None, req.answer_text or "",
                          learner, attempt_id, response_id=rid, assisted=req.assisted, exercise_id=ex.exercise_id)
         return {"correct": correct, "feedback": feedback, "answer": ex.answer, "explanation": ex.explanation,
                 "graded_by": "llm" if (llm and not correct) or (llm and feedback != ex.explanation) else "match"}
+    if req.answer_index is None or not 0 <= req.answer_index < len(ex.options):
+        raise HTTPException(400, "请选择一个有效选项。")
     # Choice grading goes through the shared assessment kernel, so live and
     # offline consumers use the same grade_answer(). Legacy bool contract is
     # preserved; 'unknown' answers stay False but are labelled.
@@ -350,10 +411,10 @@ async def grade(req: GradeRequest, request: Request, response: Response):
                                    answer_text=req.answer_text, assisted=req.assisted,
                                    learner_id=learner)
     correct = verdict.correct is True
-    rid = f"{learner}|{attempt_id or 'na'}|{ex.exercise_id}"
     _record_evidence(req.course_id, req.session_id, ex.kind, correct, None, str(req.answer_index),
                      learner, attempt_id, response_id=rid, assisted=req.assisted, exercise_id=ex.exercise_id)
-    return {"correct": correct, "feedback": ex.explanation, "answer": ex.options[ex.correct_index] if ex.correct_index is not None else None,
+    return {"correct": correct, "correct_index": ex.correct_index, "feedback": ex.explanation,
+            "answer": ex.options[ex.correct_index] if ex.correct_index is not None else None,
             "explanation": ex.explanation, "graded_by": verdict.graded_by,
             "needs_review": verdict.needs_review}
 
@@ -362,7 +423,7 @@ def _record_evidence(course_id: str, session_id: str, kind: str, correct, qualit
                      learner_id: str = "", attempt_id: Optional[str] = None,
                      response_id: Optional[str] = None, assisted: bool = False,
                      exercise_id: Optional[str] = None) -> None:
-    """Learner-model evidence (four-axis mastery); never fails a request."""
+    """Learner-model evidence (four-axis mastery). Scheduled exercises require persistence."""
     try:
         from src.content.mastery import record
         record(get_db(OUTPUT_ROOT), course_id, session_id, kind, correct, quality, detail,
@@ -370,6 +431,8 @@ def _record_evidence(course_id: str, session_id: str, kind: str, correct, qualit
                assisted=assisted, exercise_id=exercise_id)
     except Exception as exc:  # noqa: BLE001
         log.warning("mastery evidence failed: %s", exc)
+        if response_id and response_id.startswith(("practice:", "recall:")):
+            raise HTTPException(503, "练习记录保存失败，请重试。") from exc
 
 
 # ---- review → targeted regeneration (INV-257) ----
@@ -586,17 +649,20 @@ async def answer_entry_diagnosis(course_id: str, session_id: str, req: Diagnosis
             correct += 1
     accuracy = correct / len(asked) if asked else 0.0
     confirm_q = None
-    if asked and accuracy == 1.0 and len(asked) >= 3 and req.confirm is None:
+    eligible = accuracy == 1.0 and len(asked) >= 3
+    sess = store.get_session(course_id, session_id) if eligible else None
+    gate = next((a for a in (sess.actions if sess else []) if isinstance(a, Ask)
+                 and not a.prediction and a.mode == "choice" and a.correct_index is not None), None)
+    if gate and req.confirm is None:
         outline = next((s for s in course.all_sessions() if s.session_id == session_id), None)
         hurdle = getattr(outline, "cognitive_hurdle", "") or ""
-        confirm_q = {"question": f"确认题（本节核心）：{session_id}",  # rendered from the session's first gate
-                     "hurdle": hurdle}
-    diagnosis = {"accuracy": accuracy, "n": len(asked)}
+        confirm_q = {"question": gate.question, "options": [o.text for o in gate.options],
+                     "step_id": gate.step_id, "hurdle": hurdle}
+    diagnosis = {"accuracy": accuracy, "n": len(asked), "confirm_available": gate is not None}
     if req.confirm is not None:
-        # the confirmation item is the session's first gate question — grade it directly
-        sess = store.get_session(course_id, session_id)
-        gate = next((a for a in (sess.actions if sess else []) if a.type == "ask" and a.correct_index is not None), None)
-        diagnosis["confirm_correct"] = (gate is not None and req.confirm == gate.correct_index)
+        if not gate:
+            raise HTTPException(409, "no eligible confirmation question")
+        diagnosis["confirm_correct"] = req.confirm == gate.correct_index
     db = get_db(OUTPUT_ROOT)
     learner = _learner_id(request, response)
     profile = db.profile(course_id, learner)
@@ -862,10 +928,15 @@ async def feynman_start(course_id: str, session_id: str, request: Request, respo
         raise HTTPException(404, "session not found")
     key = _feynman_key(learner, course_id, session_id)
     fs = FeynmanSession(topic=session.title, concept_digest=_feynman_digest(course, session_id))
+    compiled = store.get_session(course_id, session_id)
+    if compiled:
+        fs.boards = {a.board_uid: a.board_content[:480] for a in compiled.actions if a.type == "board"}
+        fs.boards = dict(list(fs.boards.items())[:12])
     feynman_sessions[key] = fs
     db = get_db(OUTPUT_ROOT)
     att = db.open_attempt(learner, course_id, session_id) or {}
     attempt_id = att.get("attempt_id") or db.start_attempt(learner, course_id, session_id)
+    fs.attempt_id = attempt_id
     return {"round": 0, "max_rounds": MAX_ROUNDS, "prompt": fs.opening(), "llm": llm is not None,
             "attempt_id": attempt_id}
 
@@ -878,6 +949,13 @@ async def feynman_turn_endpoint(course_id: str, session_id: str, body: dict, req
     fs = feynman_sessions.get(_feynman_key(learner, course_id, session_id))
     if fs is None:
         raise HTTPException(404, "feynman session not started")
+    async with fs.lock:
+        if fs.feedback:
+            raise HTTPException(409, "本轮已总结，请重新开始")
+        return await _submit_explanation(fs, body, course_id, session_id, learner)
+
+
+async def _submit_explanation(fs, body, course_id, session_id, learner):
     if fs.done:
         raise HTTPException(400, "feynman round limit reached; request a summary")
     explanation = str(body.get("explanation") or "").strip()
@@ -898,16 +976,21 @@ async def feynman_summary_endpoint(course_id: str, session_id: str, request: Req
     if fs is None or not fs.rounds:
         raise HTTPException(404, "feynman session has no rounds")
     db = get_db(OUTPUT_ROOT)
-    att = db.latest_attempt(learner, course_id, session_id)
+    async with fs.lock:
+        return await _finish_explanation(fs, db, course_id, session_id, learner)
+
+
+async def _finish_explanation(fs, db, course_id, session_id, learner):
+    att = db.attempt(fs.attempt_id)
     if att and att.get("summary") is not None:
         # idempotent: a repeated summary returns the cached verdict, never re-scores
-        return {"summary": att["summary"], "rounds": len(fs.rounds), "score": att["score"], "cached": True}
+        return {"summary": att["summary"], "rounds": len(fs.rounds), "score": att["score"], "cached": True, **fs.feedback}
     summary, score = await feynman_summary(llm, fs)
     _record_evidence(course_id, session_id, "feynman_summary", None, score, summary[:80], learner,
                      att.get("attempt_id") if att else None)
     if att:
         db.finish_attempt(att["attempt_id"], summary=summary[:500], score=score)
-    return {"summary": summary, "rounds": len(fs.rounds), "score": score}
+    return {"summary": summary, "rounds": len(fs.rounds), "score": score, **fs.feedback}
 
 
 # --------------------------------------------------------------------------- #
@@ -922,6 +1005,8 @@ class WsTransport:
     async def send(self, message: BaseModel) -> None:
         async with self._lock:
             try:
+                if isinstance(message, Ask):
+                    message = message.for_student()
                 await self.ws.send_text(json.dumps(message.model_dump(mode="json"), ensure_ascii=False))
             except (WebSocketDisconnect, RuntimeError):
                 pass

@@ -34,7 +34,7 @@ from src.content.session_synthesizer import synthesize_session_heuristic, synthe
 from src.content.store import CourseStore, write_package
 from src.content.validators import sanitize_script
 from src.content.widget_check import available as widget_check_available, render_check, vision_review
-from src.content.widget_generator import generate_widget_html
+from src.content.widget_generator import generate_widget_html, render_lab
 from src.llm.client import LLMClient, make_client
 from src.protocol.session import (
     ChapterOutline, CompiledSession, CourseStructure, SessionOutline, SessionScript, stable_id,
@@ -462,6 +462,9 @@ class ContentPipeline:
         return synthesize_session_heuristic(outline, course, source)
 
     async def _fill_widgets(self, script: SessionScript, course_dir: str) -> SessionScript:
+        for step in script.steps:
+            if step.widget and step.widget.lab:
+                step.widget = step.widget.model_copy(update={"html": render_lab(step.widget)})
         if not self.llm:
             return script
         check = widget_check_available()

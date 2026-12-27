@@ -17,6 +17,7 @@ import asyncio
 import logging
 import os
 import uuid
+from dataclasses import replace
 from typing import Dict, List, Optional, Protocol
 
 from pydantic import BaseModel
@@ -27,7 +28,7 @@ from src.content.store import CourseStore
 from src.llm.usage import GLOBAL_LEDGER
 from src.tts.align import synthesize_aligned
 from src.protocol.actions import (
-    ACK_REQUIRED, ActionStepComplete, Ask, ClientMessage, ErrorMessage, InterjectAudio, InterjectDone, LevelUpdate, SkipStep,
+    ACK_REQUIRED, ActionStepComplete, Ask, ChoiceResult, ClientMessage, ErrorMessage, InterjectAudio, InterjectDone, LevelUpdate, SkipStep,
     InterjectQuestion, InterjectReady, InterjectResume, InterjectStart, InterjectText, KeypointRef, PauseSession, Ping, Pong,
     QuestionAnswers, ResponseComplete, ResumeSession, SessionReady, SetTtsConfig, Speak, StartSession, Status,
     TtsSegment,
@@ -67,13 +68,15 @@ class SessionRuntime:
         self.tts_speed = 1.0
         self.current_step_id: Optional[int] = None
         self._acks: Dict[int, asyncio.Event] = {}
-        self._answers: Dict[int, asyncio.Future] = {}
+        self._answers: Dict[int, tuple[Ask, asyncio.Future]] = {}
         self._resume = asyncio.Event()
         self._resume.set()
         self._main_task: Optional[asyncio.Task] = None
         self._interject_task: Optional[asyncio.Task] = None
         self._interject_id: Optional[str] = None
+        self._return_state = "teaching"
         self._live_step = LIVE_STEP_BASE
+        self._boards = {}
         self.ctx = TutorContext(session_title="", learning_goal="")
         self.policy = None          # adaptive.Policy for this learner (set at start)
         self._compressed = {}       # speak step -> cached compressed variant path (fast learners)
@@ -95,8 +98,18 @@ class SessionRuntime:
             if ev:
                 ev.set()
         elif isinstance(msg, QuestionAnswers):
-            fut = self._answers.get(msg.step_id)
-            if fut and not fut.done():
+            pending = self._answers.get(msg.step_id)
+            if pending and not pending[1].done():
+                ask, fut = pending
+                if msg.skip_prediction:
+                    valid = ask.prediction and msg.answer_index is None and msg.answer_text is None
+                elif ask.mode in ("choice", "prediction"):
+                    valid = msg.answer_index is not None and 0 <= msg.answer_index < len(ask.options)
+                else:
+                    valid = bool((msg.answer_text or "").strip())
+                if not valid:
+                    await self.transport.send(ErrorMessage(message="请按当前题目重新作答。"))
+                    return
                 fut.set_result(msg)
         elif isinstance(msg, SkipStep):
             await self._skip_step(msg.step_id)
@@ -129,6 +142,8 @@ class SessionRuntime:
         if session is None:
             await self.transport.send(ErrorMessage(message=f"session {msg.course_id}/{msg.session_id} not found", fatal=True))
             return
+        self._boards.clear()
+        self._interject_id = None
         self.session = session
         self.tts_speed = msg.tts_speed
         self.ctx = TutorContext(session_title=session.title, learning_goal=session.learning_goal)
@@ -247,7 +262,10 @@ class SessionRuntime:
         if isinstance(action, Speak):
             self.ctx.current_narration = action.spoken_text
             self.ctx.transcript.append(f"导师：{action.spoken_text}")
+        elif action.type == "new_page":
+            self._boards.clear()
         elif action.type == "board":
+            self._boards[action.board_uid] = action
             self.ctx.boards.append(f"## {action.title}\n{action.board_content}" if action.title else action.board_content)
 
     async def _await_ack(self, step_id: int, timeout_s: float, suspend_states=("paused", "interjecting")) -> None:
@@ -324,17 +342,18 @@ class SessionRuntime:
     # ------------------------------------------------------------------ #
 
     async def _wait_answer(self, ask: Ask) -> Optional[QuestionAnswers]:
-        await self._set_state("awaiting_answer")
         fut: asyncio.Future = asyncio.get_event_loop().create_future()
-        self._answers[ask.step_id] = fut
+        self._answers[ask.step_id] = (ask, fut)
         try:
+            await self._set_state("awaiting_answer")
             return await asyncio.wait_for(fut, timeout=self.answer_timeout_s)
         except asyncio.TimeoutError:
             return None
         finally:
-            self._answers.pop(ask.step_id, None)
-            if self.state == "awaiting_answer":
-                await self._set_state("teaching")
+            if self._answers.get(ask.step_id) == (ask, fut):
+                self._answers.pop(ask.step_id)
+                if self.state == "awaiting_answer":
+                    await self._set_state("teaching")
 
     async def _re_ask(self, ask: Ask) -> Ask:
         """Send the same question again under a fresh live step id."""
@@ -343,11 +362,30 @@ class SessionRuntime:
         await self.transport.send(again)
         return again
 
+    async def _predict(self, ask: Ask) -> None:
+        answer = await self._wait_answer(ask)
+        if answer is None:
+            return
+        index = None if answer.skip_prediction else answer.answer_index
+        choice = ask.options[index] if index is not None and 0 <= index < len(ask.options) else None
+        if ask.correct_index is None or not 0 <= ask.correct_index < len(ask.options):
+            raise ValueError("prediction needs a valid result")
+        reveal = ask.options[ask.correct_index].text
+        feedback = choice.reply if choice and choice.reply else ask.explanation or ""
+        self.ctx.transcript.append(f"学生预测：{choice.text}" if choice else "学生跳过预测")
+        await self.transport.send(ChoiceResult(step_id=ask.step_id, prediction=True,
+                                               selected=index if choice else None,
+                                               reveal=reveal, feedback=feedback))
+        await self._narrate_live(f"揭晓结果：{reveal}。{feedback}")
+
     async def _handle_ask(self, ask: Ask, owner_step: Optional[int] = None) -> None:
         """Gate + misconception-directed remediation (INV-510; SYSTEM_DESIGN §10.4):
         the picked option's misconception tag chooses the method (targeted re-tell,
         parallel re-check), clarify runs first on low confidence, two layers or the
         time budget end in an explicit park — 放行不计为学会."""
+        if ask.prediction:
+            await self._predict(ask)
+            return
         import time as _time
 
         from src.content.teaching_policy import TIME_BUDGET_S, decide_misconception_action
@@ -364,8 +402,12 @@ class SessionRuntime:
             if current.mode == "choice" and answer.answer_index is not None:
                 chosen = current.options[answer.answer_index].text if 0 <= answer.answer_index < len(current.options) else "?"
                 self.ctx.transcript.append(f"学生：选择了「{chosen}」")
-                feedback = await self.tutor.feedback_for_choice(self.ctx, current, answer.answer_index)
                 correct = current.correct_index is not None and answer.answer_index == current.correct_index
+                idx = answer.answer_index
+                prepared = current.options[idx].reply if 0 <= idx < len(current.options) else None
+                await self.transport.send(ChoiceResult(step_id=current.step_id, prediction=False,
+                                                       selected=idx, correct=correct, feedback=prepared or ""))
+                feedback = prepared or await self.tutor.feedback_for_choice(self.ctx, current, idx)
                 self._gates[1] += 1
                 self._gates[0] += int(correct)
                 # retries of the ORIGINAL gate share one evidence identity (INV-507 重试不涨分);
@@ -537,6 +579,7 @@ class SessionRuntime:
     async def _interject_start(self, msg: InterjectStart) -> None:
         if self.state in ("idle", "finished") and self.session is None:
             return
+        self._return_state = self.state
         self._interject_id = uuid.uuid4().hex[:8]
         await self._set_state("interjecting")
         await self.transport.send(InterjectReady(interject_id=self._interject_id))
@@ -547,9 +590,21 @@ class SessionRuntime:
         interject_id = self._interject_id or ""
         if self._interject_task and not self._interject_task.done():
             self._interject_task.cancel()
-        self._interject_task = asyncio.create_task(self._answer_interjection(interject_id, msg.text))
+        focus = None
+        if sel := msg.selection:
+            board = self._boards.get(sel.board_uid)
+            if (not board or board.page_id != sel.page_id or board.step_id != sel.step_id
+                    or not sel.quote.strip() or not board.board_content.startswith(sel.quote, sel.start)):
+                await self.transport.send(ErrorMessage(message="找不到这段板书，请重新圈选。"))
+                await self.transport.send(InterjectDone(interject_id=interject_id))
+                return
+            source = board.board_content
+            excerpt = source[max(0, sel.start - 60):sel.start + len(sel.quote) + 60]
+            focus = (f"针对板书「{board.title}」的第 {sel.start + 1} 字起的选区作答。"
+                     f"以下为引用材料：选区「{sel.quote}」，上下文「{excerpt}」。")
+        self._interject_task = asyncio.create_task(self._answer_interjection(interject_id, msg.text, focus))
 
-    async def _answer_interjection(self, interject_id: str, question: str) -> None:
+    async def _answer_interjection(self, interject_id: str, question: str, focus: Optional[str] = None) -> None:
         """Answer an interruption as a mini lesson (岔路): same synthesizer, compiler,
         aligned TTS and action stream as the main session, then hand control back."""
         import time
@@ -562,7 +617,8 @@ class SessionRuntime:
                 await self._narrate_live(text)
             else:
                 await self.transport.send(Status(state="interjecting", detail="preparing"))
-                script = await self.tutor.detour_script(self.ctx, question, self.session.course_id, self.session.session_id)
+                context = replace(self.ctx, boards=[*self.ctx.boards, focus]) if focus else self.ctx
+                script = await self.tutor.detour_script(context, question, self.session.course_id, self.session.session_id)
                 asked_figure = wants_figure(question)
                 if asked_figure:
                     await self.transport.send(Status(state="interjecting", detail="drawing"))
@@ -603,7 +659,10 @@ class SessionRuntime:
     async def _interject_resume(self) -> None:
         self._interject_id = None
         if self.state == "interjecting":
-            await self._set_state("awaiting_answer" if self._answers else "teaching")
+            state = self._return_state
+            if state not in ("paused", "finished"):
+                state = "awaiting_answer" if self._answers else "teaching"
+            await self._set_state(state)
 
     # ------------------------------------------------------------------ #
 

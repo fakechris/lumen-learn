@@ -206,6 +206,12 @@ def extract_json(text: str) -> dict:
             raise LLMError(reason)
 
 
+def _sampling(model: str, budget: int, temperature: float) -> dict:
+    if model == "gpt-6.1-terra":
+        return {"max_completion_tokens": budget}
+    return {"max_tokens": budget, "temperature": temperature}
+
+
 class LLMClient:
     def __init__(self, config: LLMConfig, ledger: Optional[UsageLedger] = None):
         self.config = config
@@ -260,7 +266,7 @@ class LLMClient:
             extra = self.config.thinking_extra_body(purpose)
             if extra:
                 kwargs["extra_body"] = extra
-            if frequency_penalty:
+            if frequency_penalty and model != "gpt-6.1-terra":
                 kwargs["frequency_penalty"] = frequency_penalty
             user_content = user
             if images:
@@ -269,7 +275,7 @@ class LLMClient:
                     for img in images]
             budget = self.config.budget(purpose)
             resp = await self._openai.chat.completions.create(
-                model=model, temperature=temperature, max_tokens=budget,
+                model=model, **_sampling(model, budget, temperature),
                 messages=[{"role": "system", "content": system}, {"role": "user", "content": user_content}],
                 **kwargs,
             )
@@ -334,7 +340,7 @@ class LLMClient:
                 return
             extra = self.config.thinking_extra_body(purpose)
             stream = await self._openai.chat.completions.create(
-                model=model, temperature=temperature, max_tokens=1024, stream=True,
+                model=model, **_sampling(model, 1024, temperature), stream=True,
                 stream_options={"include_usage": True},
                 **({"extra_body": extra} if extra else {}),
                 messages=[{"role": "system", "content": system}, {"role": "user", "content": user}],

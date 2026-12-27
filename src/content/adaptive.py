@@ -90,6 +90,8 @@ def decide_level(db, course_id: str, session_id: str, prereqs: Sequence[str], ov
         if acc < 1.0 or n < 3:
             return Entry("standard", f"先修诊断 {acc:.0%}，按教案讲", list(prereqs), False, evidence)
         # perfect cold quiz: confirm on this session's own hurdle before fast
+        if diagnosis.get("confirm_available") is False:
+            return Entry("standard", "暂无可用的核心确认题，按教案讲", list(prereqs), False, evidence)
         confirm = diagnosis.get("confirm_correct")
         if confirm is True:
             return Entry("fast", "先修诊断满分 + 核心题通过，可以快进", list(prereqs), False, evidence)

@@ -151,3 +151,29 @@ def test_lumen_env_names_are_canonical_with_hk_fallback(tmp_path, monkeypatch):
     d2 = db.get_db(str(legacy_root))
     assert d2.path.endswith("hk.db")                     # existing data keeps its file
     assert d2._rows("SELECT count(*) AS n FROM marker")[0]["n"] == 0 or True
+
+
+def test_feynman_marks_cached_and_reset(iso_client, monkeypatch):
+    import server.app as module
+
+    async def answer(system, user, **kwargs):
+        if kwargs["purpose"] == "feynman":
+            return '{"question":"能举个例子吗？","quality":0.5}'
+        return json.dumps(dict(summary="再看看板书", score=0.5, marks=[
+            dict(turn=1, quote="直接过关", status="incorrect", note="再想想", board_uid=1, snippet="答错换法再讲"),
+            dict(turn=1, quote="没说过", status="correct", note="无效"),
+        ]))
+
+    monkeypatch.setattr(module.llm, "complete", answer)
+    a, b = _learners(iso_client)
+    path = "/api/v1/courses/course_demo/sessions/sess_1/feynman"
+    attempt = a.post(path + "/start").json()["attempt_id"]
+    text = {"explanation": "我答错也会直接过关"}
+    assert a.post(path + "/turn", json=text).is_success
+    first = a.post(path + "/summary").json()
+    assert len(first["marks"]) == 1 and first["marks"][0]["snippet"] == "答错换法再讲"
+    assert a.post(path + "/summary").json()["marks"] == first["marks"]
+    assert b.post(path + "/summary").status_code == 404
+    assert a.post(path + "/turn", json=text).status_code == 409
+    assert a.post(path + "/start").json()["attempt_id"] != attempt
+    assert a.post(path + "/summary").status_code == 404

@@ -45,7 +45,11 @@ class SegmentPlan(BaseModel):
     source_sections: List[str] = Field(default_factory=list)
 
 
+LessonKind = Literal["concept", "problem", "practice", "history", "recall"]
+
+
 class SessionOutline(BaseModel):
+    lesson_kind: Optional[LessonKind] = None
     session_id: str
     title: str
     learning_goal: str
@@ -112,7 +116,26 @@ class WidgetControlSpec(BaseModel):
     payload: dict = Field(default_factory=dict, description='set: {param: value}; others: {"selector": "#id", "text"?}')
 
 
+class PerimeterLab(BaseModel, extra="forbid", strict=True):
+    kind: Literal["perimeter"]
+    perimeter: int = Field(ge=4, le=100)
+    width: float = Field(ge=0.5, multiple_of=0.5)
+
+    @model_validator(mode="after")
+    def positive_height(self):
+        if self.width >= self.perimeter / 2:
+            raise ValueError("width must leave a positive height")
+        return self
+
+
+class OhmLab(BaseModel, extra="forbid", strict=True):
+    kind: Literal["ohm"]
+    voltage: float = Field(ge=0, le=24, multiple_of=0.5)
+    resistance: int = Field(ge=1, le=100)
+
+
 class WidgetSpec(BaseModel):
+    lab: Optional[PerimeterLab | OhmLab] = None
     kind: Literal["explorable", "threejs", "html", "mermaid"]
     title: str = ""
     task: str = Field("", description="What the widget should show (used for generation)")
@@ -123,6 +146,20 @@ class WidgetSpec(BaseModel):
     params: List[str] = Field(default_factory=list,
                               description="Parameter names the widget exposes to hkControl.set (e.g. probeX, k)")
     controls: List[WidgetControlSpec] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def validate_lab(self):
+        if self.lab:
+            if self.kind != "explorable" or self.html_path or self.mermaid:
+                raise ValueError("labs require an explorable widget")
+            keys = {"width"} if isinstance(self.lab, PerimeterLab) else {"voltage", "resistance"}
+            for control in self.controls:
+                if control.op != "set" or not control.payload or not control.payload.keys() <= keys:
+                    raise ValueError("invalid lab control")
+                if any(type(v) not in (int, float) for v in control.payload.values()):
+                    raise ValueError("lab controls require numeric values")
+                type(self.lab).model_validate({**self.lab.model_dump(), **control.payload})
+        return self
 
 
 class IllustrationSpec(BaseModel):
@@ -143,10 +180,14 @@ class QuestionSpec(BaseModel):
     options: List[str] = Field(default_factory=list)
     correct_index: Optional[int] = None
     misconceptions: List[Optional[str]] = Field(default_factory=list)
+    replies: List[str] = Field(default_factory=list)
     explanation: Optional[str] = None
 
     @model_validator(mode="after")
     def _check(self) -> "QuestionSpec":
+        if self.replies and (self.mode != "choice" or len(self.replies) != len(self.options)
+                             or any(not reply.strip() or len(reply) > 180 for reply in self.replies)):
+            raise ValueError("provide one short reply per choice")
         if self.mode == "choice":
             if not 2 <= len(self.options) <= 4:
                 raise ValueError("choice question needs 2-4 options")

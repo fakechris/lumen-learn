@@ -26,7 +26,7 @@ from pydantic import BaseModel, Field, field_validator
 from src.content.document_parser import ParsedDocument
 from src.llm.client import LLMClient
 from src.protocol.session import (
-    ChapterOutline, CourseStructure, MediaKind, PedagogyTag, SegmentPlan, SessionOutline, stable_id,
+    Beat, ChapterOutline, CourseStructure, LessonKind, MediaKind, PedagogyTag, SegmentPlan, SessionOutline, stable_id,
 )
 
 SINGLE_CALL_CHAR_LIMIT = 24_000
@@ -36,7 +36,7 @@ log = logging.getLogger(__name__)
 MEDIA_GUIDE = """# 媒介决策指南（每段必须二选一地决定，宁缺毋滥）
 - board：纯定义、推导、术语、清单。板书 + 讲解就够，不配图。
 - illustration：有"结构、对比、流程、数量"的静态概念（2x2 vs 8x8 网格、生物体 vs 社会、协议各方关系图）。写清元素、数量、标注。
-- explorable：有一个**连续参数**、学生动一下能看到**一个量在变**（函数随 x、利率随利用率、抵押率与清算线、参数变了图形怎么变）。写清横轴/纵轴、探针或滑块读什么、预期现象。
+- explorable：有一个**连续参数**、学生动一下能看到**一个量在变**（函数随 x、利率随利用率、抵押率与清算线、参数变了图形怎么变）。写清横轴/纵轴、探针或滑块读什么、预期现象。固定周长改变矩形边长、欧姆定律的理想电阻实验优先安排 explorable，在预测之后的验证段展示。
 - threejs：真正三维的空间关系（向量空间、立体几何、分子结构）。二维能说清的一律不用。
 - reference_figure：教材里已有的图能直接讲（引用 figure_id）。教材有图优先用教材的图。
 - mermaid：多方之间的调用/资金/流程关系（用户→托管者→合约），直接给 mermaid 源码作为 media_brief。
@@ -53,11 +53,19 @@ PLAN_SYSTEM = """你是一名认知科学与课程设计专家，要把讲义写
    - title：小标题
    - intent：这一段必须让学生明白什么（一句话）
    - media：这一段用什么媒介（见指南）
-   - beat：这一段的教学动作，取 hook（钩子）/ analogy（类比）/ poe（先猜后看）/ define（定义）/ derive（推导）/ worked_example（例题）/ contrast（对比）/ counterexample（反例）/ apply（应用）/ recap（回顾）。一节课通常 hook → (analogy|poe) → define → derive|worked_example → (contrast|counterexample|apply) → recap；derive 或 worked_example 至少一段。
+   - beat：这一段的教学动作，取 hook（钩子）/ analogy（类比）/ poe（先猜后看）/ define（定义）/ derive（推导）/ worked_example（例题）/ contrast（对比）/ counterexample（反例）/ apply（应用）/ recap（回顾）。按课型选择顺序，最后用 recap 回顾。
    - media_brief：图/教具/流程图必须展示什么（board 留空）
    - figure_id：media 为 reference_figure 时填教材图的 id
-   - ask：这一段结尾要不要抛一个预测题（每课 2~3 段为 true，最后一段 false）
+   - ask：这一段结尾要不要提问。poe 必须提问，下一段再观察并解释现象，其他提问用于检查理解（每课 2~3 段为 true，最后一段 false）
    - source_sections：依据的小节 id（只能用给出的 id）
+
+# 课型
+每节根据 learning_goal 指定 lesson_kind，以下任务落实到 segments 的 intent，最后一次 ask 检查目标。
+concept 理解：反直觉现象、解释机制、迁移到新现象。
+problem 解题：示范、学生补全中间步骤、独立解变式。
+practice 实作：最小可行操作、改变一个条件、诊断失败并修复。
+history 脉络：还原当时约束、比较选择、推演条件变化。
+recall 记忆：建立线索、穿插其他例子、两次间隔回忆并应用。
 
 # 原则
 - 严格基于讲义内容，不扩写讲义没有的结论；讲义短就少排课。
@@ -70,7 +78,7 @@ PLAN_SYSTEM = """你是一名认知科学与课程设计专家，要把讲义写
 {
   "title": "课程标题", "target_audience": "受众", "overview": "一句话总览",
   "chapters": [{"title": "", "description": "", "unit": "", "sessions": [{
-    "title": "", "learning_goal": "", "core_concept": "", "cognitive_hurdle": "", "estimated_duration_min": 5,
+    "lesson_kind": "concept", "title": "", "learning_goal": "", "core_concept": "", "cognitive_hurdle": "", "estimated_duration_min": 5,
     "tags": ["Intuition", "Definition"], "source_sections": ["s1"],
     "segments": [{"title": "", "intent": "", "beat": "hook", "media": "board", "media_brief": "", "figure_id": null, "ask": false, "source_sections": ["s1"]}]
   }]}]
@@ -86,13 +94,14 @@ class PlannedSegment(BaseModel):
     intent: str
     media: MediaKind = "board"
     media_brief: str = ""
-    beat: Optional[str] = None
+    beat: Optional[Beat] = None
     figure_id: Optional[str] = None
     ask: bool = False
     source_sections: List[str] = Field(default_factory=list)
 
 
 class PlannedSession(BaseModel):
+    lesson_kind: Optional[LessonKind] = None
     title: str
     learning_goal: str
     core_concept: str
@@ -171,9 +180,10 @@ def _assign_ids(planned: PlannedCourse, doc: ParsedDocument, mode: str) -> Cours
                 if media == "reference_figure" and not fig:
                     media = "illustration" if seg.media_brief else "board"
                 segments.append(SegmentPlan(title=seg.title, intent=seg.intent, media=media, media_brief=seg.media_brief,
-                                            figure_id=fig, ask=seg.ask,
+                                            figure_id=fig, ask=seg.ask, beat=seg.beat,
                                             source_sections=[r for r in seg.source_sections if r in valid_ids] or refs))
             sessions.append(SessionOutline(session_id=f"sess_{n}", title=s.title, learning_goal=s.learning_goal,
+                                           lesson_kind=s.lesson_kind,
                                            core_concept=s.core_concept, cognitive_hurdle=s.cognitive_hurdle,
                                            source_sections=refs, estimated_duration_min=s.estimated_duration_min,
                                            tags=s.tags[:2], segments=segments))
