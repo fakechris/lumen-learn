@@ -4,6 +4,7 @@
  * Consumes the action stream over WebSocket, drives the board and the
  * audio clock, and sends acks / answers / interjections back.
  */
+import { showExam } from "./exam.js";
 import { showStudy } from "./study.js";
 import { showPapers } from "./papers.js";
 import { showRecall } from "./recall.js";
@@ -141,6 +142,7 @@ class App {
       $("homeMastery").innerHTML = m.course ? `<span class="k">掌握度</span>${masteryBars(m.course, true)}<span class="n">综合 ${Math.round(m.composite)}</span>` : "";
     } catch (e) { $("homeMastery").innerHTML = ""; }
     if (this.course !== c) return;
+    showExam(this, c);
     showStudy($("study"), this, c);
     showRecall($("recall"), this, c);
     showPapers($("papers"), this, c);

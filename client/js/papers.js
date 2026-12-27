@@ -68,6 +68,28 @@ export function showPapers(host, app, course) {
     }
   }
 
+  const upload = host.querySelector("input[type=file]");
+  upload.value = "";
+  upload.onchange = async () => {
+    const file = upload.files[0];
+    if (!file) return;
+    upload.value = "";
+    const stamp = host.stamp = Symbol();
+    status.textContent = "正在提取题目…";
+    try {
+      const form = new FormData();
+      form.append("file", file);
+      const res = await fetch("/api/v1/papers/import", { method: "POST", body: form });
+      const data = await res.json();
+      if (host.stamp !== stamp) return;
+      if (!res.ok) throw new Error(data.detail);
+      const name = file.name.replace(/\.pdf$/i, "").replace(/[|｜\r\n]/g, " ");
+      input.value = [input.value.trim(), ...data.questions.map(q => name + " | " + q)].filter(Boolean).join("\n");
+      reset();
+      status.textContent = "已追加 " + data.questions.length + " 道题，请核对断行、题号与公式后再归类。";
+    } catch (e) { if (host.stamp === stamp) status.textContent = e.message; }
+  };
+
   async function analyze(useModel) {
     const stamp = host.stamp;
     try {

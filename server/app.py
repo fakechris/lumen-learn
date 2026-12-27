@@ -357,6 +357,75 @@ async def check_drill(event_id: int, choice: int, request: Request, response: Re
     return {"correct": choice == data["correct_index"], "explanation": data["explanation"]}
 
 
+@app.post("/api/v1/papers/import")
+async def import_paper(file: UploadFile = File(...)):
+    from src.content.exams import extract_paper
+    limit = 10 * 1024 * 1024
+    data = await file.read(limit + 1)
+    if len(data) > limit:
+        raise HTTPException(413, "文件不能超过 10 MB")
+    try:
+        return {"questions": await asyncio.to_thread(extract_paper, data)}
+    except ImportError as exc:
+        raise HTTPException(503, "服务端未安装 PDF 解析组件") from exc
+    except Exception as exc:
+        raise HTTPException(422, "请检查 PDF 文本层、页数和题号，扫描件请先转为文本。") from exc
+
+
+class ExamScope(BaseModel):
+    sessions: List[str] = Field(default_factory=list, max_length=500)
+    count: int = Field(ge=1, le=30)
+
+
+@app.post("/api/v1/courses/{course_id}/exam")
+async def assemble_exam(course_id: str, req: ExamScope, request: Request, response: Response):
+    from src.content.exams import assemble
+    course = store.get_course(course_id)
+    if not course:
+        raise HTTPException(404, "course not found")
+    db = get_db(OUTPUT_ROOT)
+    learner = _learner_id(request, response)
+    items = assemble(course, store, db.exercise_events(course_id, learner), req.sessions, req.count)
+    if not items:
+        raise HTTPException(422, "所选范围内没有单选题")
+    ref = uuid.uuid4().hex
+    db.save_note(learner, course_id, "", "exam", ref, dict(title=course.title, items=items))
+    return {"ref": ref, "items": items}
+
+
+class ExamAnswers(BaseModel):
+    choices: List[int] = Field(min_length=1, max_length=30)
+
+
+@app.post("/api/v1/exams/{ref}/submit")
+async def submit_exam(ref: str, req: ExamAnswers, request: Request, response: Response):
+    from src.assessment.lumen import grade_lumen_exercise
+    db = get_db(OUTPUT_ROOT)
+    learner = _learner_id(request, response)
+    saved = db.notes(learner, "exam", ref)
+    if not saved:
+        raise HTTPException(404, "试卷不存在")
+    cid, data = saved[0]["course_id"], saved[0]["data"]
+    if "results" in data:
+        return data
+    if len(req.choices) != len(data["items"]):
+        raise HTTPException(400, "请完成所有题目")
+    results = []
+    for q, choice in zip(data["items"], req.choices):
+        session = store.get_session(cid, q["sid"])
+        ex = next((e for e in session.exercises if recall.item_version(cid, q["sid"], e) == q["version"]), None) if session else None
+        if not ex:
+            raise HTTPException(409, "课程题目已更新，请重新组卷")
+        if not 0 <= choice < len(ex.options):
+            raise HTTPException(400, "选项无效")
+        verdict = grade_lumen_exercise(ex, answer_index=choice, learner_id=learner)
+        results.append(dict(correct=verdict.correct is True, choice=choice,
+                            answer=ex.correct_index, explanation=ex.explanation))
+    data.update(results=results, score=sum(r["correct"] for r in results))
+    db.save_note(learner, cid, "", "exam", ref, data)
+    return data
+
+
 class PaperRequest(BaseModel):
     questions: List[str] = Field(min_length=1, max_length=60)
 
