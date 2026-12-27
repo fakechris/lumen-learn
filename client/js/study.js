@@ -1,16 +1,6 @@
-export function element(parent, tag, text = "") {
-  const el = document.createElement(tag);
-  el.textContent = text;
-  parent.append(el);
-  return el;
-}
+import { renderExam } from "./exam.js";
 
-export function button(parent, text, handler) {
-  const b = element(parent, "button", text);
-  b.className = "pill btn";
-  b.onclick = handler;
-  return b;
-}
+import { element, button } from "./elements.js";
 
 async function post(path) {
   const res = await fetch(path, { method: "POST" });
@@ -81,8 +71,12 @@ export async function showStudy(host, app, course) {
     for (const note of history) {
       const entry = element(notes, "details"), d = note.data;
       const date = new Date(note.updated * 1000).toLocaleDateString();
-      element(entry, "summary", [date, note.course_id, d.title, note.kind === "drill" ? "错因" : "复述"].join(" · "));
-      if (note.kind === "drill") drill(entry, note);
+      element(entry, "summary", [date, note.course_id, d.title, note.kind === "exam" ? (d.results ? "模拟成绩 " + d.score + "/" + d.items.length : "继续考试") : note.kind === "drill" ? "错因" : "复述"].join(" · "));
+      if (note.kind === "exam") {
+        entry.addEventListener("toggle", () => {
+          if (entry.open && !entry.querySelector("form")) renderExam(element(entry, "div"), note.ref, d, () => app.openHome());
+        });
+      } else if (note.kind === "drill") drill(entry, note);
       else {
         for (const r of d.rounds) {
           element(entry, "p", "我说 · " + r.text);

@@ -410,3 +410,9 @@ svg.concept-map path.lit { stroke: #c0392b !important; }
 #study section, #study details details { border-top:1px solid #c8e6da; padding:8px 0; }
 #study p { margin:5px 0; line-height:1.6; font-size:.92rem; }
 #study button, #recall button { margin:5px; max-width:100%; white-space:normal; height:auto; overflow-wrap:anywhere; }
+
+#exam { padding:14px 20px; border:1px solid #dbe3ee; border-radius:16px; }
+#exam summary { cursor:pointer; font-weight:600; }
+#exam label, #study fieldset label { display:block; padding:6px 0; }
+#exam fieldset, #study fieldset { min-width:0; border:1px solid #cbd5e1; border-radius:12px; margin:12px 0; overflow-wrap:anywhere; }
+#papers input[type=file] { max-width:100%; margin:10px 0; }

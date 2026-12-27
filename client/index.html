@@ -200,9 +200,11 @@
       <div class="home-mastery" id="homeMastery"></div>
       <section id="study"></section>
       <section id="recall" aria-live="polite" hidden></section>
+      <details id="exam"><summary>个性化模拟考试</summary><div></div></details>
       <details id="papers">
         <summary>历年题分析 · 按小节统计</summary>
         <p>每行一道，格式为「试卷名 | 题干」，最多 60 道。同卷相同题干只计一次。仅统计已输入的题目。</p>
+        <label>导入带题号的文本 PDF（发送至本服务提取，最多 10 MB、60 页）<input type="file" accept=".pdf"></label>
         <textarea rows="4" aria-label="历年题" placeholder="2025 期末 | 第一题题干&#10;2024 期末 | 第二题题干"></textarea>
         <p>手动归类只在本页处理。模型匹配会把题干和课程提纲发送给当前模型，请先移除个人信息。刷新页面后清空。</p>
         <button class="pill btn" data-manual>手动归类</button>
