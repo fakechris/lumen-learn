@@ -416,3 +416,34 @@ svg.concept-map path.lit { stroke: #c0392b !important; }
 #exam label, #study fieldset label { display:block; padding:6px 0; }
 #exam fieldset, #study fieldset { min-width:0; border:1px solid #cbd5e1; border-radius:12px; margin:12px 0; overflow-wrap:anywhere; }
 #papers input[type=file] { max-width:100%; margin:10px 0; }
+
+#voiceBtn[aria-pressed="true"] { background:#b91c1c; color:white; font-size:.82rem; }
+#boardQuote { max-width:90vw; text-overflow:ellipsis; overflow:hidden; white-space:nowrap; }
+@media (max-width:680px) {
+  .home-inner { padding:18px 12px 48px; gap:12px; }
+  .home-inner > * { min-width:0; overflow-wrap:anywhere; }
+  .home-head { flex-wrap:wrap; gap:8px; }
+  .home-head > div { width:100%; }
+  .home-head h2 { font-size:1.2rem; }
+  .home-lecture, .home-quiz { margin-left:0; padding:12px; flex-wrap:wrap; }
+  .home-lecture::before { display:none; }
+  .home-session { grid-template-columns:repeat(3, minmax(0,1fr)) 20px; gap:5px; }
+  .home-session > :first-child { grid-column:1/-1; }
+  .home-session button { padding:6px; white-space:normal; }
+  .home-legend, .home-mastery { flex-wrap:wrap; }
+  .controls { max-width:calc(100% - 24px); }
+  .interject-box input { min-width:0; flex-basis:100%; order:-1; }
+}
+@media (max-width:1160px) {
+  .top { overflow-x:auto; left:8px; right:8px; gap:6px; pointer-events:auto; }
+  .top > * { flex-shrink:0; }
+  .top #openHome { order:-2; }
+  .top #toggleSidebar { order:-1; }
+  .top .course-select { max-width:40vw; }
+  .sidebar { max-width:calc(100vw - 24px); right:12px; }
+}
+@media (max-width:680px) {
+  .dock { bottom:124px; }
+  .controls { gap:5px; }
+  .round { width:44px; height:44px; }
+}

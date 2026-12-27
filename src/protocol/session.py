@@ -134,8 +134,19 @@ class OhmLab(BaseModel, extra="forbid", strict=True):
     resistance: int = Field(ge=1, le=100)
 
 
+class MapLab(BaseModel, extra="forbid", strict=True):
+    kind: Literal["map_scale"]
+    distance: int = Field(ge=1, le=10)
+    denominator: int = Field(ge=10000, le=1000000, multiple_of=10000)
+
+
+class BinaryLab(BaseModel, extra="forbid", strict=True):
+    kind: Literal["binary"]
+    number: int = Field(ge=0, le=255)
+
+
 class WidgetSpec(BaseModel):
-    lab: Optional[PerimeterLab | OhmLab] = None
+    lab: Optional[PerimeterLab | OhmLab | MapLab | BinaryLab] = None
     kind: Literal["explorable", "threejs", "html", "mermaid"]
     title: str = ""
     task: str = Field("", description="What the widget should show (used for generation)")
@@ -152,7 +163,7 @@ class WidgetSpec(BaseModel):
         if self.lab:
             if self.kind != "explorable" or self.html_path or self.mermaid:
                 raise ValueError("labs require an explorable widget")
-            keys = {"width"} if isinstance(self.lab, PerimeterLab) else {"voltage", "resistance"}
+            keys = set(self.lab.model_dump()) - {"kind", "perimeter"}
             for control in self.controls:
                 if control.op != "set" or not control.payload or not control.payload.keys() <= keys:
                     raise ValueError("invalid lab control")

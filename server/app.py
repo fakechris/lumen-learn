@@ -166,7 +166,8 @@ async def test_settings(req: Optional[SettingsRequest] = None):
 # --------------------------------------------------------------------------- #
 
 @app.get("/api/v1/capabilities")
-async def capabilities():
+async def capabilities(request: Request, response: Response):
+    _learner_id(request, response)  # bootstrap HTTP and socket under one identity
     return {"llm": {"configured": llm is not None, "provider": llm.config.provider if llm else None,
                     "model": llm.model if llm else None,
                     "model_pro": llm.config.model_pro if llm else None,
@@ -1177,7 +1178,9 @@ async def _no_stale_client(request, call_next):
     plays with half-old modules (a cached decorations.js once drew spotlights as circles)."""
     response = await call_next(request)
     path = request.url.path
-    if path == "/" or path.endswith((".js", ".css", ".html")):
+    if path.startswith("/api/"):
+        response.headers["Cache-Control"] = "private, no-store"
+    elif path == "/" or path.endswith((".js", ".css", ".html")):
         response.headers["Cache-Control"] = "no-cache, must-revalidate"
     return response
 
