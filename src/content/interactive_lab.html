@@ -42,6 +42,21 @@ label span { min-width:72px; text-align:right; font-weight:600 }
     <text id="amps" x="254" y="104" font-size="23" fill="#087c79"></text>
     <text x="230" y="176" font-size="13">理想电源 · 单个欧姆电阻</text>
   </g>
+  <g id="map" text-anchor="middle">
+    <path fill="#e4f2df" d="M22 15H438V173H22Z"/>
+    <path fill="none" stroke="#afd7e7" stroke-width="18" d="M155 15 Q65 75 245 110 T300 173"/>
+    <path stroke="#5a6757" stroke-width="2" d="M40 133H420"/>
+    <path id="route" stroke="#b65130" stroke-width="5" d=""/>
+    <circle cx="40" cy="78" r="7" fill="#b65130"/>
+    <circle id="end" cy="78" r="7" fill="#b65130"/>
+    <text x="40" y="56">甲</text><text id="city" y="56">乙</text>
+    <text id="scale" x="230" y="160"></text>
+    <text id="length" y="111"></text>
+  </g>
+  <g id="bits" text-anchor="middle">
+    <text x="230" y="26">位权 · 从高位到低位</text>
+    <text x="230" y="166" id="weights"></text>
+  </g>
 </svg>
 <output id="readout" aria-live="polite"></output>
 <div id="controls"></div>
@@ -69,7 +84,27 @@ function draw() {
     value.textContent = input.value + " " + unit;
     input.setAttribute("aria-valuetext",value.textContent);
   }
-  if (geometry) {
+  if (config.kind === "map_scale") {
+    const x = 40 + 38 * state.distance;
+    byId("route").setAttribute("d", "M40 78H"+x);
+    byId("end").setAttribute("cx", x);
+    byId("city").setAttribute("x", x);
+    byId("length").setAttribute("x", (40+x)/2);
+    byId("length").textContent = state.distance+" cm";
+    byId("scale").textContent = "比例尺 1 : "+state.denominator+"（示意）";
+    byId("readout").textContent = "实地距离 = "+state.distance+" × "+state.denominator+" cm = "+state.distance*state.denominator/100000+" km";
+  } else if (config.kind === "binary") {
+    const bits = state.number.toString(2).padStart(8,"0");
+    const terms = [];
+    [...bits].forEach((bit,i) => {
+      const digit = byId("digit"+i);
+      digit.textContent = bit;
+      digit.setAttribute("fill",bit === "1" ? "#087c79" : "#94a3b8");
+      if (bit === "1") terms.push(2 ** (7-i));
+    });
+    byId("weights").textContent = (terms.join(" + ") || "0")+" = "+state.number;
+    byId("readout").textContent = bits+"₂ = "+state.number+"₁₀";
+  } else if (geometry) {
     const w = state.width, h = config.perimeter / 2 - w;
     const scale = Math.min(48, 140 / Math.max(h,w));
     const x = 230 - w*scale/2, y = 108 - h*scale/2;
@@ -95,8 +130,26 @@ function draw() {
     byId("readout").textContent = "I = U / R = "+u+" / "+r+(u/r === current ? " = " : " ≈ ")+current+" A";
   }
 }
-byId(geometry ? "circuit" : "rectangle").remove();
-if (geometry) {
+const group = {perimeter:"rectangle",ohm:"circuit",binary:"bits",map_scale:"map"}[config.kind];
+for (const id of ["rectangle","circuit","bits","map"]) if (id !== group) byId(id).remove();
+if (config.kind === "map_scale") {
+  byId("name").textContent = "地图比例尺";
+  slider("distance","图上距离","cm",1,10,1);
+  slider("denominator","分母","",10000,1000000,10000);
+} else if (config.kind === "binary") {
+  byId("name").textContent = "八位无符号整数";
+  slider("number","十进制值","",0,255,1);
+  for (let i=0; i<8; i++) {
+    for (const digit of [false,true]) {
+      const t = document.createElementNS("http://www.w3.org/2000/svg","text");
+      t.setAttribute("x",48+52*i);
+      t.setAttribute("y",digit ? 117 : 68);
+      if (digit) { t.id="digit"+i; t.setAttribute("font-size",34); }
+      else t.textContent=2 ** (7-i);
+      byId("bits").append(t);
+    }
+  }
+} else if (geometry) {
   byId("name").textContent = "固定周长 · "+config.perimeter+" cm";
   slider("width","宽度","cm",0.5,config.perimeter/2-0.5,0.5);
 } else {

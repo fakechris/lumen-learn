@@ -55,14 +55,16 @@ export class AudioClock {
     this._paused = false;
     this._virtualElapsed = startMs || 0;
     this._virtualStart = performance.now();
+    const segment = this.segment;
     if (url) {
       this.audio.src = url;
       this.audio.playbackRate = this.rate;
       if (startMs > 0) {
-        const seek = () => { try { this.audio.currentTime = startMs / 1000; } catch {} };
+        const seek = () => { if (this.segment !== segment) return; try { this.audio.currentTime = startMs / 1000; } catch {} };
         this.audio.addEventListener("loadedmetadata", seek, { once: true });
       }
       this.audio.play().catch(() => {
+        if (this.segment !== segment || this._paused) return;
         // Autoplay blocked or decode failure: keep going virtually.
         this.segment.virtual = true;
         this._virtualStart = performance.now();

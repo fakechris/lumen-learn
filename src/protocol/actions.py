@@ -353,7 +353,8 @@ class BoardSelection(BaseModel):
     page_id: str
     step_id: int
     start: int = Field(ge=0)
-    quote: str = Field(min_length=1, max_length=180)
+    quote: str = Field(min_length=1, max_length=480)
+    region: Optional[tuple[int, int, int, int]] = None  # left/top/right/bottom in percent
 
 
 class InterjectQuestion(BaseModel):

@@ -11,8 +11,8 @@ export function installBoardSelection(canvas, selected, warn) {
   }
   canvas.addEventListener("pointerdown", e => {
     if (!canvas.classList.contains("selecting") || !e.isPrimary || e.button !== 0) return;
-    const body = e.target.closest(".wb-card.revealed .wb-card-content");
-    if (!body) { warn("请在已显示的文字板书内拖动"); return; }
+    const body = e.target.closest(".wb-card.revealed .wb-card-content, .wb-card.revealed .figure");
+    if (!body) { warn("请在已显示的板书或图形内拖动"); return; }
     e.preventDefault();
     canvas.setPointerCapture(e.pointerId);
     drag = { body, x: e.clientX, y: e.clientY, id: e.pointerId };
@@ -31,43 +31,77 @@ export function installBoardSelection(canvas, selected, warn) {
   canvas.addEventListener("pointerup", e => {
     if (drag?.id !== e.pointerId) return;
     const { body } = drag;
-    const quote = readOval(body, bounds(e));
+    const rect = bounds(e);
     drag = null;
     oval.remove();
     const board = body.closest(".wb-card").sourceBoard;
-    const raw = board?.board_content || "";
-    const start = raw.indexOf(quote);
-    if (!quote || start < 0 || raw.lastIndexOf(quote) !== start || [...quote].length > 180) {
-      warn("请重圈同一行连续文字，包含能区分位置的上下文（最多 180 字）");
+    if (!board || rect.w < 5 || rect.h < 5) { warn("请扩大圈选范围"); return; }
+    const base = { board_uid: board.board_uid, page_id: board.page_id, step_id: board.step_id };
+    if (board.type === "illustration" || board.type === "graph") {
+      const box = (body.querySelector("img, svg") || body).getBoundingClientRect();
+      const percent = n => Math.max(0, Math.min(100, Math.round(100 * n)));
+      const region = [percent((rect.x-box.left)/box.width), percent((rect.y-box.top)/box.height),
+        percent((rect.x+rect.w-box.left)/box.width), percent((rect.y+rect.h-box.top)/box.height)];
+      if (!(region[0] < region[2] && region[1] < region[3])) { warn("请圈选图中的区域"); return; }
+      const label = board.type === "graph" ? board.title || "流程图" : board.caption || "示意图";
+      clear();
+      selected({ ...base, page_id:"visual", region, start:0, quote:[...label].slice(0,480).join("") });
+      return;
+    }
+    const match = readOval(body, rect, board.board_content || "");
+    if (!match) {
+      warn("请圈选能唯一定位的连续内容，最多 480 字，可包含多行和公式");
       return;
     }
     clear();
-    selected({ board_uid: board.board_uid, page_id: board.page_id, step_id: board.step_id,
-      start: [...raw.slice(0, start)].length, quote });
+    selected({ ...base, ...match });
   });
   return { clear, start() { canvas.classList.add("selecting"); } };
 }
 
-function readOval(body, {x, y, w, h}) {
-  if (w < 5 || h < 5) return "";
+// Map the first and last hit to one contiguous, unmodified Markdown excerpt.
+// KaTeX exposes the original TeX once in its MathML annotation.
+function readOval(body, {x, y, w, h}, raw) {
   const nodes = document.createTreeWalker(body, NodeFilter.SHOW_TEXT);
-  const range = document.createRange();
-  let text = "", line;
+  const range = document.createRange(), pieces = [];
+  const hit = r => r.width && r.height && r.right >= x && r.left <= x+w && r.bottom >= y && r.top <= y+h;
   for (let node; (node = nodes.nextNode());) {
-    if (node.parentElement.closest(".katex, svg, script, style")) continue;
-    let offset = 0;
+    const parent = node.parentElement;
+    if (parent.closest("svg, script, style")) continue;
+    const math = parent.closest(".katex");
+    if (math) {
+      if (parent.matches("annotation") && hit(math.getBoundingClientRect())) pieces.push(node.data.trim());
+      continue;
+    }
+    let offset = 0, run = "";
     for (const char of node.data) {
       range.setStart(node, offset);
       offset += char.length;
       range.setEnd(node, offset);
       const r = range.getBoundingClientRect();
-      if (!r.width || !r.height) continue;
-      const cy = r.top + r.height / 2;
-      if (((r.left + r.width / 2 - x) * 2 / w - 1) ** 2 + ((cy - y) * 2 / h - 1) ** 2 > 1) continue;
-      if (line != null && Math.abs(cy - line) > r.height * .65) return "";
-      line = cy;
-      text += char;
+      if (hit(r) && ((r.left+r.width/2-x)*2/w-1)**2 + ((r.top+r.height/2-y)*2/h-1)**2 <= 1) {
+        run += char;
+      } else if (run) { pieces.push(run.trim()); run = ""; }
     }
+    if (run) pieces.push(run.trim());
   }
-  return text.trim();
+  return mapExcerpt(raw, pieces.filter(Boolean));
+}
+
+export function mapExcerpt(raw, parts) {
+  if (!parts.length) return null;
+  const matches = [];
+  for (let i = raw.indexOf(parts[0]); i >= 0; i = raw.indexOf(parts[0], i+1)) {
+    let end = i + parts[0].length;
+    for (const part of parts.slice(1)) {
+      const pos = raw.indexOf(part, end);
+      if (pos < 0 || pos - i > 960) { end = -1; break; }
+      end = pos + part.length;
+    }
+    if (end < 0) continue;
+    const quote = raw.slice(i, end);
+    if ([...quote].length <= 480) matches.push({start:[...raw.slice(0,i)].length, quote});
+    if (matches.length > 1) return null;
+  }
+  return matches[0] || null;
 }

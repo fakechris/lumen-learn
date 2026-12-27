@@ -37,6 +37,14 @@ try {
   assert.match(await circuit.locator("#readout").innerText(), /0\.5 A/);
   await circuit.locator("#voltage").press("Home");
   assert.match(await circuit.locator("#readout").innerText(), /= 0 A/);
+  const map = await mount({kind:"map_scale", distance:3, denominator:100000}, [{distance:5},{denominator:200000}]);
+  await map.getByText("实地距离 = 5 × 200000 cm = 10 km").waitFor();
+  await map.locator("#reset").click();
+  assert.match(await map.locator("#readout").innerText(), /= 3 km/);
+  const bits = await mount({kind:"binary", number:13}, [{number:0},{number:255}]);
+  await bits.getByText("11111111₂ = 255₁₀").waitFor();
+  await bits.locator("#reset").click();
+  assert.equal(await bits.locator("#weights").textContent(), "8 + 4 + 1 = 13");
   console.log("Lab input, reset and queued teacher controls passed.");
 } finally {
   await browser.close();

@@ -4,6 +4,7 @@
  * Consumes the action stream over WebSocket, drives the board and the
  * audio clock, and sends acks / answers / interjections back.
  */
+import { installVoice } from "./voice.js";
 import { showExam } from "./exam.js";
 import { showStudy } from "./study.js";
 import { showPapers } from "./papers.js";
@@ -65,16 +66,33 @@ class App {
     this.initFeynman();
     this.bindUi();
     this.ws.onMessage = (m) => this.onMessage(m);
-    this.ws.onOpen = () => this.setConn(true);
-    this.ws.onClose = () => this.setConn(false);
+    this.ws.onOpen = () => {
+      this.setConn(true);
+      const resume = this.reconnect;
+      this.reconnect = null;
+      if (resume && this.course === resume.course && this.sessionId === resume.sid) {
+        this.toast("已重连，从最近的讲解段继续");
+        this.startSession(resume.sid, resume.step, { skipEntry: true, paused: resume.paused, level: resume.level });
+      }
+    };
+    this.ws.onClose = () => {
+      this.setConn(false);
+      this.stopVoice();
+      if (this.sessionId && !["idle", "finished"].includes(this.state)) {
+        this.clock.stop();
+        this.reconnect = { course: this.course, sid: this.sessionId, step: this.lastMainStep,
+          paused: this.state === "paused" || !!this.suspended?.paused, level: this.sessionLevel };
+        this.toast("连接断开，正在重连…", true);
+      }
+    };
     this.boot();
   }
 
   // ------------------------------------------------------------------ boot
 
   async boot() {
-    await this.ws.connect();
     const caps = await (await fetch("/api/v1/capabilities")).json();
+    await this.ws.connect();
     $("capsPill").textContent = caps.llm.configured ? `LLM ${caps.llm.model} · TTS ${caps.tts.engine}` : `无 LLM · TTS ${caps.tts.engine}`;
     $("capsPill").classList.toggle("warn", !caps.llm.configured);
     await this.refreshCourses();
@@ -212,7 +230,7 @@ class App {
     $("courseHome").classList.add("open");
   }
 
-  async startSession(sessionId, fromStep = null, { skipEntry = false, level = null } = {}) {
+  async startSession(sessionId, fromStep = null, { skipEntry = false, level = null, paused = false } = {}) {
     // a fresh start asks the server whether it needs a prerequisite check first; the level itself is
     // decided server-side from evidence unless the learner picked one (档位 button)
     if (fromStep == null && !skipEntry) {
@@ -220,6 +238,12 @@ class App {
       if (entry && entry.needs_diagnosis && entry.questions.length) { this.openEntry(sessionId, entry); return; }
     }
     level = level || this.profileLevel || null;
+    if (!this.ws.isOpen) { this.toast("正在重连，请稍后再试"); return; }
+    this.stopVoice();
+    this.lastMainStep = fromStep;
+    this.sessionLevel = level;
+    this.pauseOnReady = paused;
+    this.currentPlay = this.lastPlay = null;
     this.sessionId = sessionId;
     this.markProgress(sessionId, { started: true });
     $("courseHome").classList.remove("open");
@@ -555,6 +579,7 @@ class App {
       $("circleText").textContent = "取消圈选";
       this.toast("在同一行板书文字上拖出椭圆，圈住想问的部分");
     };
+    this.stopVoice = installVoice(this, $("voiceBtn"), $("interjectInput"));
     $("interjectBtn").addEventListener("click", () => this.beginInterject());
     armImeGuard($("interjectInput"));
     $("interjectInput").addEventListener("keydown", (e) => {
@@ -716,6 +741,7 @@ class App {
     this.stepKinds.clear();
     this.renderKeypoints(null);
     this.setState("teaching");
+    if (this.pauseOnReady) { this.pauseOnReady = false; this.togglePause(); }
     this.addBubble("tutor", m.title, { kind: "课程开场" });
     if (m.learning_goal) this.addBubble("tutor", m.learning_goal, { kind: "学习目标" });
     this.stepTitles = new Map();
@@ -758,13 +784,15 @@ class App {
 
   on_illustration(m) {
     this.noteKind("示意图");
-    this.board.addIllustration({ uid: m.board_uid, caption: m.caption, svg: m.svg, imageUrl: m.image_url, layout: m.layout, gate: m.reveal_gate_step });
+    const card = this.board.addIllustration({ uid: m.board_uid, caption: m.caption, svg: m.svg, imageUrl: m.image_url, layout: m.layout, gate: m.reveal_gate_step });
+    card.el.sourceBoard = m;
     this.ack(m.step_id);
   }
 
   async on_graph(m) {
     this.noteKind("流程图");
-    await this.board.addGraph({ uid: m.board_uid, title: m.title, mermaid: m.mermaid, layout: m.layout, gate: m.reveal_gate_step });
+    const card = await this.board.addGraph({ uid: m.board_uid, title: m.title, mermaid: m.mermaid, layout: m.layout, gate: m.reveal_gate_step });
+    card.el.sourceBoard = m;
     this.ack(m.step_id);
   }
 
@@ -805,6 +833,7 @@ class App {
   on_tts_segment(m) {
     const text = this.speakText.get(m.step_id) || "";
     this.currentStep = m.step_id;
+    if (!this.interject && m.step_id < 100000) this.lastMainStep = m.step_id;
     const kinds = [...(this.stepKinds.get(m.step_id) || [])];
     this.addBubble("tutor", text, { kind: kinds.length ? kinds[0] : (m.step_id >= 100000 ? "点评" : "讲解") });
     this.renderKeypoints(m.step_id);
@@ -969,6 +998,7 @@ class App {
   }
 
   sendInterject() {
+    this.stopVoice();
     const selection = this.interject?.selection;
     const text = $("interjectInput").value.trim() || (selection ? "能解释一下圈出的这部分吗？" : "");
     if (!text || !this.interject) return;
@@ -986,6 +1016,7 @@ class App {
   }
 
   cancelInterject() {
+    this.stopVoice();
     this.resetSelection();
     $("interjectBox").classList.remove("open");
     if (!this.interject) return;
