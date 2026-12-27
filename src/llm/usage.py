@@ -112,9 +112,13 @@ class UsageLedger:
     def summary(self, since: int = 0) -> dict:
         recs = self.records[since:]
         by_purpose: Dict[str, dict] = {}
+        unpriced = set()
         for r in recs:
             b = by_purpose.setdefault(r.purpose, {"calls": 0, "prompt_tokens": 0, "completion_tokens": 0,
                                                   "reasoning_tokens": 0, "chars": 0, "cost_usd": 0.0, "seconds": 0.0})
+            if r.model not in (self.llm_prices if r.kind == "llm" else self.tts_prices):
+                unpriced.add(r.model)
+                b["unpriced_calls"] = b.get("unpriced_calls", 0) + 1
             b["calls"] += 1
             b["prompt_tokens"] += r.prompt_tokens
             b["completion_tokens"] += r.completion_tokens
@@ -124,6 +128,7 @@ class UsageLedger:
             b["seconds"] += r.seconds
         total = {
             "calls": len(recs),
+            "unpriced_models": sorted(unpriced),
             "prompt_tokens": sum(r.prompt_tokens for r in recs),
             "completion_tokens": sum(r.completion_tokens for r in recs),
             "reasoning_tokens": sum(r.reasoning_tokens for r in recs),

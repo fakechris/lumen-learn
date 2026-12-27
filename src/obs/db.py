@@ -105,6 +105,9 @@ class DB:
         with self._lock:
             return [dict(r) for r in self._conn.execute(sql, params).fetchall()]
 
+    def check_ready(self):
+        self._rows("SELECT 1 FROM study_notes LIMIT 1")
+
     # ---- documents / plans ----
     def upsert_document(self, key: str, title: str, source_path: Optional[str], pages: int, sections: int,
                         figures: int, chars: int) -> None:

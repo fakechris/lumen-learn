@@ -52,6 +52,31 @@ pip install -e ".[dev]"
 
 Requirements: Python ≥ 3.11, `ffmpeg` for audio transcode; Node ≥ 18 only for optional headless widget QA.
 
+## Student listener and recovery
+
+From an editable checkout, install `pip install -e ".[pdf]"` for numbered text PDF import. Run
+`tools/serve_students.sh` to serve the learner interface on loopback (default port 8000).
+The regular authoring server retains its local settings and build tools. Keep it private.
+The student listener excludes those tools and requires an existing model configuration
+for live tutoring. `GET /healthz` checks database readability. The local authoring
+process reports its own usage at `/api/v1/usage`. Missing rates appear under
+`unpriced_models`, so a partial total can omit billable calls.
+
+Local mode uses anonymous browser cookies. For shared use, set `LUMEN_GATEWAY_TOKEN`
+on the student process and place it behind an authenticated HTTPS gateway. The gateway
+must strip incoming identity headers, authenticate users, check request origins and
+supply `X-Lumen-Gateway` (the configured secret) and `X-Lumen-Learner` (a stable,
+unique 32-character lowercase hex ID) on HTTP and WebSocket requests. Only the health
+probe is public in this mode. Keep these headers out of logs. Give the student service
+only catalogs intended for its entire audience.
+
+Use `.venv/bin/python tools/study_db.py output/lumen.db /private/path/snapshot.db`
+for an online SQLite copy. Substitute the configured output directory and actual database
+name (older installations use `hk.db`). The destination must be new. To restore, run
+the same command with the snapshot as source and a new output directory's `lumen.db`
+as destination, then start with `LUMEN_OUTPUT_ROOT` pointing to that directory.
+Protect backups as learner data. Course files, audio and settings are separate.
+
 ## Architecture
 
 ```

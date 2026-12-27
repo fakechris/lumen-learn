@@ -92,6 +92,10 @@ class App {
 
   async boot() {
     const caps = await (await fetch("/api/v1/capabilities")).json();
+    if (caps.student_only) {
+      $("openSettings").hidden = true;
+      $("openGenerate").hidden = true;
+    }
     await this.ws.connect();
     $("capsPill").textContent = caps.llm.configured ? `LLM ${caps.llm.model} · TTS ${caps.tts.engine}` : `无 LLM · TTS ${caps.tts.engine}`;
     $("capsPill").classList.toggle("warn", !caps.llm.configured);
@@ -1036,7 +1040,8 @@ class App {
     if (b) {
       b.streaming = false;
       b.text = `岔路讲解结束，回到主线。`;
-      if (m.cost_usd != null) b.kind = `岔路 · ${m.seconds}s · $${Number(m.cost_usd).toFixed(4)} · ${m.tokens} tokens`;
+      if (m.price_incomplete) b.kind = `岔路 · ${m.seconds}s · 单价未配置 · ${m.tokens} tokens`;
+      else if (m.cost_usd != null) b.kind = `岔路 · ${m.seconds}s · $${Number(m.cost_usd).toFixed(4)} · ${m.tokens} tokens`;
     }
     this.interject = null;
     this.ws.send({ type: "interject_resume" });
@@ -1101,7 +1106,7 @@ class App {
       if (!pres.ok) throw new Error((await pres.json()).detail || pres.statusText);
       const job = await this.pollJob((await pres.json()).job_id, log);
       this.genPlan = job.plan;
-      if (job.estimate) log.textContent += `\n💰 生成本课粗估 ≈ $${job.estimate.usd}（${job.estimate.segments} 段，${job.estimate.widgets} 教具，${job.estimate.figures} 图）；教案本身花费 $${Number(job.cost?.cost_usd || 0).toFixed(4)}`;
+      if (job.estimate) log.textContent += `\n💰 生成本课粗估 ≈ $${job.estimate.usd}（${job.estimate.segments} 段，${job.estimate.widgets} 教具，${job.estimate.figures} 图）；教案费用 ${job.cost?.unpriced_models?.length ? "单价未配置" : "$" + Number(job.cost?.cost_usd || 0).toFixed(4)}`;
       this.renderPlanTree();
       this.showGenStep("plan");
     } catch (e) {
@@ -1182,7 +1187,8 @@ class App {
       const res = await fetch("/api/v1/build", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ doc_key: this.genDoc.doc_key, plan: this.genPlan, mode }) });
       if (!res.ok) throw new Error((await res.json()).detail || res.statusText);
       const job = await this.pollJob((await res.json()).job_id, log);
-      if (job.cost) this.toast(`本课生成花费 ≈ $${Number(job.cost.cost_usd).toFixed(3)}，${job.cost.calls} 次调用`);
+      if (job.cost?.unpriced_models?.length) this.toast("部分模型未配置单价，无法计算总费用");
+      else if (job.cost) this.toast(`本课生成花费 ≈ $${Number(job.cost.cost_usd).toFixed(3)}，${job.cost.calls} 次调用`);
       await this.refreshCourses();
       $("generateModal").classList.remove("open");
       this.showGenStep("import");
