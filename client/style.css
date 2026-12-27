@@ -404,3 +404,9 @@ svg.concept-map path.lit { stroke: #c0392b !important; }
 #papers button { margin:4px 6px; }
 #papers label { display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; margin-top:12px; overflow-wrap:anywhere; }
 #papers select { max-width:100%; padding:6px; border-radius:6px; }
+
+#study:not(:empty) { padding:15px 20px; border-radius:16px; background:#f0f9f5; color:#164e43; overflow-wrap:anywhere; }
+#study summary { cursor:pointer; padding:8px 0; }
+#study section, #study details details { border-top:1px solid #c8e6da; padding:8px 0; }
+#study p { margin:5px 0; line-height:1.6; font-size:.92rem; }
+#study button, #recall button { margin:5px; max-width:100%; white-space:normal; height:auto; overflow-wrap:anywhere; }

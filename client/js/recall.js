@@ -1,3 +1,4 @@
+import { addDiagnosis } from "./study.js";
 export async function showRecall(host, app, course) {
   const stamp = Symbol();
   host.request = stamp;
@@ -39,6 +40,7 @@ export async function showRecall(host, app, course) {
       const content = make(line, "div", "");
       make(content, "small", `${card.title} · ${card.last_day} ${card.reason} · 累计错 ${card.misses} 次`);
       make(content, "p", card.stem);
+      if (card.reason === "上次答错") addDiagnosis(content, card);
       if (card.review_id) action(line, card.ready ? "复习" : "重练", [card]);
       else make(line, "small", card.due);
     }

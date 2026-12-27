@@ -58,6 +58,9 @@ CREATE TABLE IF NOT EXISTS learner_events_v2 (
   kind TEXT, correct INTEGER, quality REAL, detail TEXT, attempt_id TEXT,
   response_id TEXT, assisted INTEGER DEFAULT 0, exercise_id TEXT, review TEXT);
 CREATE INDEX IF NOT EXISTS learner_events_v2_session ON learner_events_v2(learner_id, course_id, session_id, id);
+CREATE TABLE IF NOT EXISTS study_notes (
+  learner_id TEXT, course_id TEXT, session_id TEXT, kind TEXT, ref TEXT, data TEXT, updated REAL,
+  PRIMARY KEY (learner_id, kind, ref));
 CREATE TABLE IF NOT EXISTS learner_profile_v2 (
   learner_id TEXT, course_id TEXT, level TEXT, pace REAL, skips INTEGER, gates_ok INTEGER, gates_total INTEGER, updated REAL,
   PRIMARY KEY (learner_id, course_id));
@@ -258,6 +261,26 @@ class DB:
                 quality, (detail or "")[:300], attempt_id, response_id, int(assisted), exercise_id, review))
             self._conn.commit()
             return int(cur.lastrowid), bool(cur.rowcount)
+
+    def save_note(self, learner, course, session, kind, ref, data, *, once=False):
+        action = "IGNORE" if once else "REPLACE"
+        self._exec(f"INSERT OR {action} INTO study_notes VALUES (?,?,?,?,?,?,?)",
+                   (learner, course, session, kind, str(ref), json.dumps(data, ensure_ascii=False), time.time()))
+
+    def notes(self, learner, kind=None, ref=None):
+        params = (learner,)
+        scope = ""
+        if kind:
+            scope = " AND kind=? AND ref=?"
+            params += (kind, str(ref))
+        rows = self._rows("SELECT course_id, session_id, kind, ref, data, updated FROM study_notes "
+                          "WHERE learner_id=?" + scope + " ORDER BY updated DESC LIMIT 50", params)
+        return [dict(row, data=json.loads(row["data"])) for row in rows]
+
+    def mistake(self, learner, event_id):
+        rows = self._rows("SELECT * FROM learner_events_v2 WHERE learner_id=? AND id=? AND correct=0 "
+                          "AND exercise_id IS NOT NULL", (learner, event_id))
+        return rows[0] if rows else None
 
     def exercise_events(self, course_id: str, learner_id: str,
                         item: Optional[tuple] = None) -> List[Dict[str, Any]]:

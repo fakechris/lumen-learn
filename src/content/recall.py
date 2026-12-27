@@ -37,7 +37,7 @@ def schedule(events, version, today):
     if not last or not due:
         return None
     ready = due <= today
-    return dict(due=due.isoformat(), ready=ready, weak=weak, misses=misses, step=step,
+    return dict(event_id=last["id"], due=due.isoformat(), ready=ready, weak=weak, misses=misses, step=step,
                 reason="上次答错" if not last["correct"] else "上次使用提示" if weak else "独立答对",
                 last_day=date.fromtimestamp(last["ts"]).isoformat(),
                 review_id=f"recall:{version}:{last['id']}" if ready or (weak and reviewed != today) else None)

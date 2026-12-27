@@ -29,7 +29,7 @@ from src.content.feynman import FeynmanSession, MAX_ROUNDS, feynman_summary, fey
 from src.content.pipeline import ContentPipeline
 from src.protocol.session import CourseStructure
 from src.content.store import CourseStore
-from src.content import recall
+from src.content import recall, study
 from src.llm.client import make_client
 from src.llm.usage import GLOBAL_LEDGER
 from src.obs.db import get_db
@@ -303,6 +303,58 @@ async def course_recall(course_id: str, request: Request, response: Response):
     if not course:
         raise HTTPException(404, "course not found")
     return recall.queue(get_db(OUTPUT_ROOT), store, course, _learner_id(request, response))
+
+
+@app.get("/api/v1/courses/{course_id}/study")
+async def study_report(course_id: str, request: Request, response: Response):
+    course = store.get_course(course_id)
+    if not course:
+        raise HTTPException(404, "course not found")
+    learner = _learner_id(request, response)
+    db = get_db(OUTPUT_ROOT)
+    return {"path": study.study_path(course, db.exercise_events(course_id, learner), store),
+            "history": [_public_note(n) for n in db.notes(learner)]}
+
+
+def _public_note(note):
+    if note["kind"] == "drill":
+        note["data"].pop("correct_index")
+        note["data"].pop("explanation")
+    return note
+
+
+@app.post("/api/v1/mistakes/{event_id}/drill")
+async def make_drill(event_id: int, request: Request, response: Response):
+    learner = _learner_id(request, response)
+    db = get_db(OUTPUT_ROOT)
+    event = db.mistake(learner, event_id)
+    if not event:
+        raise HTTPException(404, "未找到错题")
+    saved = db.notes(learner, "drill", event_id)
+    if not saved:
+        if not llm:
+            raise HTTPException(503, "错因分析需要配置模型")
+        session = store.get_session(event["course_id"], event["session_id"])
+        if not session:
+            raise HTTPException(404, "小节已移除")
+        try:
+            data = await study.diagnose(llm, session, event)
+        except Exception as exc:
+            raise HTTPException(422, "无法确认题目版本或生成有效变式题，请重练原题") from exc
+        db.save_note(learner, event["course_id"], event["session_id"], "drill", event_id, data, once=True)
+        saved = db.notes(learner, "drill", event_id)
+    return _public_note(saved[0])
+
+
+@app.post("/api/v1/mistakes/{event_id}/check")
+async def check_drill(event_id: int, choice: int, request: Request, response: Response):
+    notes = get_db(OUTPUT_ROOT).notes(_learner_id(request, response), "drill", event_id)
+    if not notes:
+        raise HTTPException(404, "未找到变式题")
+    data = notes[0]["data"]
+    if not 0 <= choice < len(data["options"]):
+        raise HTTPException(400, "选项无效")
+    return {"correct": choice == data["correct_index"], "explanation": data["explanation"]}
 
 
 class PaperRequest(BaseModel):
@@ -962,6 +1014,7 @@ async def _submit_explanation(fs, body, course_id, session_id, learner):
     if not explanation:
         raise HTTPException(400, "explanation is empty")
     round_ = await feynman_turn(llm, fs, explanation)
+    _save_retelling(get_db(OUTPUT_ROOT), fs, learner, course_id, session_id)
     _record_evidence(course_id, session_id, "feynman_round", None, round_.quality, explanation[:80], learner)
     return {"round": len(fs.rounds), "max_rounds": MAX_ROUNDS,
             "question": round_.question, "vague_point": round_.vague_point, "done": fs.done}
@@ -980,12 +1033,19 @@ async def feynman_summary_endpoint(course_id: str, session_id: str, request: Req
         return await _finish_explanation(fs, db, course_id, session_id, learner)
 
 
+def _save_retelling(db, fs, learner, course_id, session_id, summary=""):
+    db.save_note(learner, course_id, session_id, "retelling", fs.attempt_id,
+                 dict(title=fs.topic, summary=summary, feedback=fs.feedback,
+                      rounds=[dict(text=r.explanation, question=r.question, gap=r.vague_point) for r in fs.rounds]))
+
+
 async def _finish_explanation(fs, db, course_id, session_id, learner):
     att = db.attempt(fs.attempt_id)
     if att and att.get("summary") is not None:
         # idempotent: a repeated summary returns the cached verdict, never re-scores
         return {"summary": att["summary"], "rounds": len(fs.rounds), "score": att["score"], "cached": True, **fs.feedback}
     summary, score = await feynman_summary(llm, fs)
+    _save_retelling(db, fs, learner, course_id, session_id, summary)
     _record_evidence(course_id, session_id, "feynman_summary", None, score, summary[:80], learner,
                      att.get("attempt_id") if att else None)
     if att:
