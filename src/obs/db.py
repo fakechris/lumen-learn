@@ -259,6 +259,14 @@ class DB:
             self._conn.commit()
             return int(cur.lastrowid), bool(cur.rowcount)
 
+    def exercise_events(self, course_id: str, learner_id: str,
+                        item: Optional[tuple] = None) -> List[Dict[str, Any]]:
+        scope = "AND session_id=? AND exercise_id=? " if item else ""
+        return self._rows("SELECT id, session_id, exercise_id, ts, correct, assisted, response_id "
+                          "FROM learner_events_v2 WHERE learner_id=? AND course_id=? "
+                          "AND exercise_id IS NOT NULL " + scope + "ORDER BY id",
+                          (learner_id, course_id) + (item or ()))
+
     def learner_events(self, course_id: str, session_id: Optional[str] = None, limit: int = 500,
                        learner_id: str = "") -> List[Dict[str, Any]]:
         if session_id:

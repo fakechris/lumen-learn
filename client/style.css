@@ -387,3 +387,20 @@ svg.concept-map path.lit { stroke: #c0392b !important; }
 .choice-result strong { color: #6d28d9; }
 .choice-result.correct strong { color: #047857; }
 .choice-result.retry strong { color: #92400e; }
+
+#recall { padding:16px 20px; border-radius:16px; background:#eff6ff; color:#1e3a5f; }
+#recall header, #recall details > div { display:flex; align-items:center; gap:12px; flex-wrap:wrap; }
+#recall b, #recall details > div > div { flex:1; min-width:180px; }
+#recall summary { margin-top:10px; font-size:.9rem; cursor:pointer; }
+#recall details > div { padding:12px 0; border-top:1px solid #d4e4f5; margin-top:10px; }
+#recall p { margin:4px 0; overflow-wrap:anywhere; }
+#recall small { color:#526681; }
+
+#papers { padding:14px 20px; border:1px solid #dbe3ee; border-radius:16px; color:#334155; }
+#papers summary { cursor:pointer; font-weight:600; }
+#papers p { font-size:.88rem; line-height:1.6; color:#526681; }
+#papers textarea { box-sizing:border-box; width:100%; border:1px solid #bcccdc; padding:10px; border-radius:8px; font:inherit; }
+#papers section { padding:14px 0; border-top:1px solid #dbe3ee; }
+#papers button { margin:4px 6px; }
+#papers label { display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; margin-top:12px; overflow-wrap:anywhere; }
+#papers select { max-width:100%; padding:6px; border-radius:6px; }

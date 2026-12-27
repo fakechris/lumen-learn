@@ -13,6 +13,7 @@ import logging
 import os
 import sys
 import uuid
+from datetime import date
 from typing import Dict, List, Optional
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
@@ -28,6 +29,7 @@ from src.content.feynman import FeynmanSession, MAX_ROUNDS, feynman_summary, fey
 from src.content.pipeline import ContentPipeline
 from src.protocol.session import CourseStructure
 from src.content.store import CourseStore
+from src.content import recall
 from src.llm.client import make_client
 from src.llm.usage import GLOBAL_LEDGER
 from src.obs.db import get_db
@@ -290,7 +292,37 @@ async def get_exercises(course_id: str, session_id: str):
     session = store.get_session(course_id, session_id)
     if not session:
         raise HTTPException(404, "session not found")
-    return {"exercises": [e.model_dump(mode="json") for e in session.exercises]}
+    data = {"exercises": [e.model_dump(mode="json") for e in session.exercises]}
+    _hide_keys(data)
+    return data
+
+
+@app.get("/api/v1/courses/{course_id}/recall")
+async def course_recall(course_id: str, request: Request, response: Response):
+    course = store.get_course(course_id)
+    if not course:
+        raise HTTPException(404, "course not found")
+    return recall.queue(get_db(OUTPUT_ROOT), store, course, _learner_id(request, response))
+
+
+class PaperRequest(BaseModel):
+    questions: List[str] = Field(min_length=1, max_length=60)
+
+
+@app.post("/api/v1/courses/{course_id}/papers/analyze")
+async def analyze_papers(course_id: str, req: PaperRequest):
+    from src.content.papers import match_questions
+    course = store.get_course(course_id)
+    if not course:
+        raise HTTPException(404, "course not found")
+    if any(not q.strip() or len(q) > 500 for q in req.questions):
+        raise HTTPException(400, "每题需要 1 到 500 个字符。")
+    if not llm:
+        raise HTTPException(503, "当前未配置模型，请手动归类。")
+    try:
+        return {"sessions": await match_questions(course, req.questions, llm)}
+    except Exception as exc:
+        raise HTTPException(502, "模型匹配失败，请重试或手动归类。") from exc
 
 
 class SnapshotEvent(BaseModel):
@@ -312,6 +344,7 @@ class GradeRequest(BaseModel):
     answer_text: Optional[str] = None
     answer_index: Optional[int] = None
     attempt_id: Optional[str] = None  # INV-506: must belong to the calling learner
+    review_id: Optional[str] = None
     assisted: bool = False            # INV-507: a hint was shown before this answer
     snapshot_events: List[SnapshotEvent] = Field(default_factory=list)  # INV-509 parameter_hunt evidence
 
@@ -324,7 +357,8 @@ async def grade(req: GradeRequest, request: Request, response: Response):
     attempt_id = req.attempt_id
     if attempt_id:
         att = get_db(OUTPUT_ROOT).attempt(attempt_id)
-        if att is None or att["learner_id"] != learner:
+        if (att is None or att["learner_id"] != learner or att["course_id"] != req.course_id
+                or att["session_id"] != req.session_id):
             raise HTTPException(403, "attempt does not belong to this learner")
     else:
         att = get_db(OUTPUT_ROOT).open_attempt(learner, req.course_id, req.session_id)
@@ -335,6 +369,17 @@ async def grade(req: GradeRequest, request: Request, response: Response):
     ex = next((e for e in session.exercises if e.exercise_id == req.exercise_id), None)
     if not ex:
         raise HTTPException(404, "exercise not found")
+    version = recall.item_version(req.course_id, req.session_id, ex)
+    # Outside a live attempt, count the first regular response per calendar day.
+    rid = f"practice:{version}:{attempt_id or date.today().isoformat()}"
+    if req.review_id is not None:
+        events = get_db(OUTPUT_ROOT).exercise_events(req.course_id, learner, (req.session_id, ex.exercise_id))
+        card = recall.schedule(events, version, date.today())
+        if (ex.kind not in recall.REVIEW_KINDS or not req.review_id
+                or not card or card["review_id"] != req.review_id):
+            raise HTTPException(409, "复习进度已变化，请返回课程页刷新。")
+        rid = req.review_id
+        attempt_id = None
     if ex.kind == "parameter_hunt":
         from src.content.gadget_tasks import GadgetTask, Predicate, evaluate_task, grading_snapshot
         if not req.snapshot_events or not ex.task:
@@ -352,16 +397,17 @@ async def grade(req: GradeRequest, request: Request, response: Response):
                 "hint": "" if correct or not ex.widget_hint else ex.widget_hint}
     if ex.kind == "fill_blank":
         correct, feedback = await grade_fill_blank(ex, req.answer_text or "", llm)
-        rid = f"{learner}|{attempt_id or 'na'}|{ex.exercise_id}"
         _record_evidence(req.course_id, req.session_id, ex.kind, correct, None, req.answer_text or "",
                          learner, attempt_id, response_id=rid, assisted=req.assisted, exercise_id=ex.exercise_id)
         return {"correct": correct, "feedback": feedback, "answer": ex.answer, "explanation": ex.explanation,
                 "graded_by": "llm" if (llm and not correct) or (llm and feedback != ex.explanation) else "match"}
-    correct = req.answer_index is not None and req.answer_index == ex.correct_index
-    rid = f"{learner}|{attempt_id or 'na'}|{ex.exercise_id}"
+    if req.answer_index is None or not 0 <= req.answer_index < len(ex.options):
+        raise HTTPException(400, "请选择一个有效选项。")
+    correct = req.answer_index == ex.correct_index
     _record_evidence(req.course_id, req.session_id, ex.kind, correct, None, str(req.answer_index),
                      learner, attempt_id, response_id=rid, assisted=req.assisted, exercise_id=ex.exercise_id)
-    return {"correct": correct, "feedback": ex.explanation, "answer": ex.options[ex.correct_index] if ex.correct_index is not None else None,
+    return {"correct": correct, "correct_index": ex.correct_index, "feedback": ex.explanation,
+            "answer": ex.options[ex.correct_index] if ex.correct_index is not None else None,
             "explanation": ex.explanation, "graded_by": "match"}
 
 
@@ -369,7 +415,7 @@ def _record_evidence(course_id: str, session_id: str, kind: str, correct, qualit
                      learner_id: str = "", attempt_id: Optional[str] = None,
                      response_id: Optional[str] = None, assisted: bool = False,
                      exercise_id: Optional[str] = None) -> None:
-    """Learner-model evidence (four-axis mastery); never fails a request."""
+    """Learner-model evidence (four-axis mastery). Scheduled exercises require persistence."""
     try:
         from src.content.mastery import record
         record(get_db(OUTPUT_ROOT), course_id, session_id, kind, correct, quality, detail,
@@ -377,6 +423,8 @@ def _record_evidence(course_id: str, session_id: str, kind: str, correct, qualit
                assisted=assisted, exercise_id=exercise_id)
     except Exception as exc:  # noqa: BLE001
         log.warning("mastery evidence failed: %s", exc)
+        if response_id and response_id.startswith(("practice:", "recall:")):
+            raise HTTPException(503, "练习记录保存失败，请重试。") from exc
 
 
 # ---- review → targeted regeneration (INV-257) ----
