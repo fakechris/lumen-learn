@@ -288,6 +288,7 @@ class InterjectDone(BaseModel):
     type: Literal["interject_done"] = "interject_done"
     interject_id: str
     cost_usd: float = 0.0
+    price_incomplete: bool = False
     seconds: float = 0.0
     tokens: int = 0
 

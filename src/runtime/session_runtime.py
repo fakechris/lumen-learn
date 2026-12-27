@@ -645,6 +645,7 @@ class SessionRuntime:
                 await self._play_actions(actions)
             usage = GLOBAL_LEDGER.summary(since=mark)["total"]
             await self.transport.send(InterjectDone(interject_id=interject_id, cost_usd=usage["cost_usd"],
+                                                    price_incomplete=bool(usage["unpriced_models"]),
                                                     seconds=round(time.time() - t0, 1),
                                                     tokens=usage["prompt_tokens"] + usage["completion_tokens"] + usage["reasoning_tokens"]))
         except asyncio.CancelledError:

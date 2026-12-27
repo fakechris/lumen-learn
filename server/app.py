@@ -33,6 +33,7 @@ from src.content import recall, study
 from src.llm.client import make_client
 from src.llm.usage import GLOBAL_LEDGER
 from src.obs.db import get_db
+from server import access
 from src.settings import Settings
 from src.protocol.actions import Ask, ConnectionEstablished, ErrorMessage, parse_client_message
 from src.runtime.session_runtime import SessionRuntime
@@ -57,8 +58,8 @@ def _learner_id(request: "Request", response: "Response") -> str:
     """Server-resolved anonymous learner identity (INV-506): an httpOnly cookie
     issued on first contact. Every learner-scoped read/write keys off this."""
     from fastapi import Request, Response  # local import keeps the module import surface unchanged
-    lid = request.cookies.get("lumen_learner") or request.cookies.get("hk_learner") or ""
-    if not lid or len(lid) != 32:
+    lid = access.identity(request.headers) or request.cookies.get("lumen_learner") or request.cookies.get("hk_learner") or ""
+    if not lid or len(lid) != 32 or not lid.isascii() or not lid.isalnum():
         lid = uuid.uuid4().hex
         response.set_cookie("lumen_learner", lid, httponly=True, samesite="lax", max_age=31536000)
     get_db(OUTPUT_ROOT).ensure_learner(lid)
@@ -168,13 +169,13 @@ async def test_settings(req: Optional[SettingsRequest] = None):
 @app.get("/api/v1/capabilities")
 async def capabilities(request: Request, response: Response):
     _learner_id(request, response)  # bootstrap HTTP and socket under one identity
-    return {"llm": {"configured": llm is not None, "provider": llm.config.provider if llm else None,
+    return {"student_only": access.student_only(), "llm": {"configured": llm is not None, "provider": llm.config.provider if llm else None,
                     "model": llm.model if llm else None,
                     "model_pro": llm.config.model_pro if llm else None,
                     "model_vision": llm.config.model_vision if llm else None},
             "tts": {"engine": tts.name, "voice": getattr(tts, "zh_voice", None) or getattr(tts, "voice", None),
                     "model": getattr(tts, "model", None)},
-            "usage": GLOBAL_LEDGER.summary()["total"]}
+            "usage": None if access.student_only() else GLOBAL_LEDGER.summary()["total"]}
 
 
 @app.get("/api/v1/usage")
@@ -830,20 +831,24 @@ class TtsRequest(BaseModel):
 
 
 @app.post("/api/v1/tts")
-async def tts_on_demand(req: TtsRequest):
+async def tts_on_demand(req: TtsRequest, request: Request, response: Response):
     """Read a piece of text aloud (exercise 朗读). Cached by content hash."""
     text = req.text.strip()
     if not text:
         raise HTTPException(400, "empty text")
-    stem = os.path.join(LIVE_AUDIO_DIR, "tts_" + uuid.uuid5(uuid.NAMESPACE_URL, text).hex[:16])
+    owner = _learner_id(request, response) if access.student_only() else ""
+    directory = os.path.join(LIVE_AUDIO_DIR, owner)
+    os.makedirs(directory, exist_ok=True)
+    prefix = f"/live/{owner}" if owner else "/live"
+    stem = os.path.join(directory, "tts_" + uuid.uuid5(uuid.NAMESPACE_URL, text).hex[:16])
     existing = next((stem + ext for ext in (".mp3", ".wav") if os.path.isfile(stem + ext)), None)
     if existing:
         from src.tts.spoken_text import estimate_duration_ms
-        return {"audio_url": f"/live/{os.path.basename(existing)}", "duration_ms": estimate_duration_ms(text)}
+        return {"audio_url": f"{prefix}/{os.path.basename(existing)}", "duration_ms": estimate_duration_ms(text)}
     res = await tts.synthesize(text, stem)
     if not res.audio_path:
         return {"audio_url": None, "duration_ms": res.duration_ms}
-    return {"audio_url": f"/live/{os.path.basename(res.audio_path)}", "duration_ms": res.duration_ms}
+    return {"audio_url": f"{prefix}/{os.path.basename(res.audio_path)}", "duration_ms": res.duration_ms}
 
 
 @app.get("/courses/{course_id}/{kind}/{rel_path:path}")
@@ -1144,13 +1149,19 @@ class WsTransport:
 
 @app.websocket("/api/v1/whiteboard/ws")
 async def whiteboard_ws(ws: WebSocket):
+    user = access.identity(ws.headers)
+    if user == "":
+        await ws.close(code=1008)
+        return
     await ws.accept()
     transport = WsTransport(ws)
-    learner = ws.cookies.get("lumen_learner") or ws.cookies.get("hk_learner") or ""
-    if len(learner) != 32:
+    learner = user or ws.cookies.get("lumen_learner") or ws.cookies.get("hk_learner") or ""
+    if len(learner) != 32 or not learner.isascii() or not learner.isalnum():
         learner = uuid.uuid4().hex          # WS-only clients get a session identity too
     get_db(OUTPUT_ROOT).ensure_learner(learner)
-    runtime = SessionRuntime(transport, store, tutor, tts, LIVE_AUDIO_DIR, learner_id=learner)
+    owner = learner if access.student_only() else ""
+    runtime = SessionRuntime(transport, store, tutor, tts, os.path.join(LIVE_AUDIO_DIR, owner),
+                             live_audio_url=f"/live/{owner}", learner_id=learner)
     await transport.send(ConnectionEstablished(llm_available=llm is not None, tts_engine=tts.name,
                                                learner_id=learner))
     try:
@@ -1172,12 +1183,28 @@ async def whiteboard_ws(ws: WebSocket):
 # Static
 # --------------------------------------------------------------------------- #
 
+@app.get("/healthz")
+async def health():
+    try:
+        get_db(OUTPUT_ROOT).check_ready()
+    except Exception as exc:
+        raise HTTPException(503, "storage unavailable") from exc
+    return {"status": "ok"}
+
+
 @app.middleware("http")
 async def _no_stale_client(request, call_next):
     """The client is plain ES modules: make browsers revalidate js/css/html so a deploy never
     plays with half-old modules (a cached decorations.js once drew spotlights as circles)."""
-    response = await call_next(request)
     path = request.url.path
+    user = access.identity(request.headers)
+    if path != "/healthz" and (user == "" or not access.permitted(path)):
+        return Response(status_code=403)
+    if access.student_only() and path.startswith("/live/"):
+        owner = user or request.cookies.get("lumen_learner") or request.cookies.get("hk_learner")
+        if not owner or len(path.split("/")) != 4 or not path.startswith(f"/live/{owner}/"):
+            return Response(status_code=403)
+    response = await call_next(request)
     if path.startswith("/api/"):
         response.headers["Cache-Control"] = "private, no-store"
     elif path == "/" or path.endswith((".js", ".css", ".html")):
