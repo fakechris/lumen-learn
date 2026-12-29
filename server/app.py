@@ -29,7 +29,7 @@ from src.content.feynman import FeynmanSession, MAX_ROUNDS, feynman_summary, fey
 from src.content.pipeline import ContentPipeline
 from src.protocol.session import CourseStructure
 from src.content.store import CourseStore
-from src.content import recall, study
+from src.content import recall, study, transfer
 from src.llm.client import make_client
 from src.llm.usage import GLOBAL_LEDGER
 from src.obs.db import get_db
@@ -331,8 +331,58 @@ async def study_report(course_id: str, request: Request, response: Response):
         raise HTTPException(404, "course not found")
     learner = _learner_id(request, response)
     db = get_db(OUTPUT_ROOT)
-    return {"path": study.study_path(course, db.exercise_events(course_id, learner), store),
+    events = db.exercise_events(course_id, learner)
+    path = study.study_path(course, events, store)
+    checks = transfer.opportunities(db, store, course, learner)
+    return {"path": path, "transfers": checks, "can_generate": llm is not None,
             "history": [_public_note(n) for n in db.notes(learner)]}
+
+
+@app.post("/api/v1/mistakes/{event_id}/transfer")
+async def new_transfer(event_id: int, request: Request, response: Response):
+    learner = _learner_id(request, response)
+    db = get_db(OUTPUT_ROOT)
+    event = db.mistake(learner, event_id)
+    if not event:
+        raise HTTPException(404, "未找到错题")
+    course = store.get_course(event["course_id"])
+    if not course:
+        raise HTTPException(404, "课程已移除")
+    cards = transfer.opportunities(db, store, course, learner)
+    card = next((c for c in cards if c["event"] == event_id), None)
+    if not card or card["status"] != "ready":
+        raise HTTPException(409, "尚未到复测日或题目已更新，请刷新。")
+    if card["attempts"] and "answered" not in card["attempts"][-1]:
+        return card["attempts"][-1]
+    if not llm:
+        raise HTTPException(503, "生成新题需要配置模型")
+    session = store.get_session(course.course_id, card["sid"])
+    ex = next((e for e in session.exercises if recall.item_version(course.course_id, card["sid"], e)
+               == card["version"]), None) if session else None
+    if not ex:
+        raise HTTPException(409, "原题已更新")
+    prior = [json.loads(row["data"])["stem"]
+             for row in db.transfer_history(learner, course.course_id).get(card["version"], [])]
+    previous = db.notes(learner, "drill", event_id)
+    if previous:
+        prior.append(previous[0]["data"]["stem"])
+    try:
+        question = await transfer.generate(llm, session, ex, prior)
+    except Exception as exc:
+        raise HTTPException(422, "新题未通过复核或模型不可用，本次不记作答。") from exc
+    return transfer.public(db.issue_transfer(learner, course.course_id, card, question))
+
+
+@app.post("/api/v1/transfer/{attempt_id}/submit")
+async def submit_transfer(attempt_id: int, choice: int, request: Request, response: Response):
+    learner = _learner_id(request, response)
+    try:
+        row = get_db(OUTPUT_ROOT).answer_transfer(learner, attempt_id, choice, date.today().isoformat())
+    except ValueError as exc:
+        raise HTTPException(400, "选项无效") from exc
+    if not row:
+        raise HTTPException(404, "未找到复测题")
+    return transfer.public(row)
 
 
 def _public_note(note):
