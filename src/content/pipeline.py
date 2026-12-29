@@ -24,6 +24,7 @@ import shutil
 import sys
 from typing import Callable, Dict, List, Optional
 
+from src.content import guided, lesson_sources
 from src.content.compiler import StepAudio, compile_session
 from src.content.curriculum_planner import plan_course_heuristic, plan_course_llm
 from src.content.document_parser import ParsedDocument, parse_file, parse_markdown
@@ -149,6 +150,12 @@ class ContentPipeline:
         self.progress("parse", f"{doc.title}: {len(doc.sections)} sections, {doc.total_pages or '-'} pages, {len(doc.figures)} figures")
         return key, doc
 
+    def ingest_sources(self, files, title=None, attachments=()):
+        key, doc = lesson_sources.ingest_sources(self.docs, files, title, attachments)
+        get_db(self.output_root).upsert_document(key, doc.title, None, doc.total_pages, len(doc.sections),
+                                                 len(doc.figures), doc.char_count())
+        return key, doc
+
     async def describe_figures(self, key: str, doc: ParsedDocument) -> ParsedDocument:
         """Caption textbook figures that have no caption, using the vision model, so the
         planner can decide when to reuse them."""
@@ -178,8 +185,11 @@ class ContentPipeline:
         return key, doc
 
     async def plan(self, key: str, doc: ParsedDocument) -> CourseStructure:
-        doc = await self.describe_figures(key, doc)
-        course = await plan_course_llm(doc, self.llm, progress=self.progress) if self.llm else plan_course_heuristic(doc)
+        if doc.lesson_sources:
+            course = await guided.plan(doc, self.llm, self.progress)
+        else:
+            doc = await self.describe_figures(key, doc)
+            course = await plan_course_llm(doc, self.llm, progress=self.progress) if self.llm else plan_course_heuristic(doc)
         outlines = course.all_sessions()
         n_seg = sum(len(s.segments) for s in outlines)
         media: Dict[str, int] = {}
@@ -217,6 +227,10 @@ class ContentPipeline:
         everything else is kept from the existing package. With `resume`, sessions that already
         passed QA in the DB are kept too. Each generated session is QA-checked and regenerated
         once with the issues as feedback if it fails."""
+        if doc.lesson_sources:
+            guided.validate(doc, course)
+            if not self.llm or only is not None or chapters is not None:
+                raise ValueError("对照课需要使用模型生成完整教案")
         course_dir = os.path.join(self.output_root, course.course_id)
         ledger_mark = GLOBAL_LEDGER.mark()
         db = get_db(self.output_root)
@@ -227,8 +241,26 @@ class ContentPipeline:
         run_id = getattr(self, "run_id", None)
         for outline in course.all_sessions():
             sid = outline.session_id
+            checkpoint = None
+            if doc.lesson_sources:
+                # Fingerprint each reviewed lesson so an amended goal cannot reuse stale output.
+                from pathlib import Path
+                fingerprint = hashlib.sha256(json.dumps([
+                    "guided-v1", outline.model_dump(mode="json"), self.llm.model, self.tts.name, qa
+                ], sort_keys=True).encode()).hexdigest()
+                checkpoint = Path(self.docs.dir_for(doc.document_id)) / "checkpoints" / (sid + ".json")
+                if resume and checkpoint.exists():
+                    saved = json.loads(checkpoint.read_text())
+                    if saved["fingerprint"] == fingerprint:
+                        prev = CompiledSession.model_validate(saved["compiled"])
+                        assets = [getattr(a, "audio_url", None) or getattr(a, "image_url", None) for a in prev.actions]
+                        if all((Path(course_dir) / url.split("/", 3)[-1]).is_file() for url in assets if url):
+                            scripts.append(SessionScript.model_validate(saved["script"]))
+                            compiled.append(prev)
+                            self.progress("skip", f"{sid}: 已复用通过校验的课节", session_id=sid)
+                            continue
             selected = (only is None or sid in only) and (chapters is None or chapter_of.get(sid) in chapters)
-            prior = db.session(course.course_id, sid) if resume else None
+            prior = db.session(course.course_id, sid) if resume and not doc.lesson_sources else None
             keep = (not selected) or (resume and only is None and prior and prior.get("qa_pass"))
             if keep:
                 old_script = existing.get_script(course.course_id, sid)
@@ -250,10 +282,14 @@ class ContentPipeline:
                 self.progress("script", f"{sid} {outline.title}: {len(script.steps)} steps (attempt {attempts})", session_id=sid)
                 script = await self._fill_widgets(script, course_dir)
                 script = await self._fill_illustrations(script, course_dir, doc)
-                script = await self._fill_exercises(script, course_dir)
+                if not doc.lesson_sources:
+                    script = await self._fill_exercises(script, course_dir)
                 if not qa:
                     break
-                report = await qa_session(script, outline, self.llm)
+                if doc.lesson_sources:
+                    report = await qa_session(script, outline, self.llm, source=doc.section_text(outline.source_sections))
+                else:
+                    report = await qa_session(script, outline, self.llm)
                 self.progress("qa", f"{sid}: score {report.score} {'PASS' if report.passed else 'FAIL'}"
                                     + (f" · {len(report.issues)} issues: " + " | ".join(report.issues[:4]) if report.issues else ""),
                               session_id=sid)
@@ -261,8 +297,16 @@ class ContentPipeline:
                     break
                 feedback = "上一次生成经审核发现以下问题，请在这次生成中修正：\n- " + "\n- ".join(report.issues[:8])
                 self.progress("retry", f"{sid}: regenerating with QA feedback", session_id=sid)
+            if doc.lesson_sources and report and not report.passed:
+                raise ValueError(f"{sid} 课堂质量未通过 {report.issues}")
             audio = await self._synthesize_audio(script, course_dir)
             session = compile_session(script, audio, generation_mode=course.generation_mode)
+            if checkpoint is not None:
+                checkpoint.parent.mkdir(exist_ok=True)
+                temp = checkpoint.with_suffix(".tmp")
+                temp.write_text(json.dumps(dict(fingerprint=fingerprint, script=script.model_dump(mode="json"),
+                                                compiled=session.model_dump(mode="json")), ensure_ascii=False))
+                temp.replace(checkpoint)
             scripts.append(script)
             compiled.append(session)
             sess_cost = GLOBAL_LEDGER.summary(since=sess_mark)["total"]["cost_usd"]
@@ -276,6 +320,8 @@ class ContentPipeline:
                               qa_json=report.to_dict() if report else None, attempts=attempts, run_id=run_id)
             self.progress("compile", f"{sid}: {len(session.actions)} actions, {session.total_duration_ms / 1000:.0f}s audio, "
                                      f"${sess_cost:.3f}", session_id=sid)
+        if doc.lesson_sources:
+            lesson_sources.export_sources(doc, course, course_dir)
         write_package(course_dir, course, scripts, compiled)
         usage = GLOBAL_LEDGER.summary(since=ledger_mark)
         with open(os.path.join(course_dir, "cost.json"), "w", encoding="utf-8") as f:
@@ -447,6 +493,8 @@ class ContentPipeline:
                           feedback: Optional[str] = None) -> SessionScript:
         ids = list(dict.fromkeys(outline.source_sections + [s for seg in outline.segments for s in seg.source_sections]))
         source = doc.section_text(ids)
+        if doc.lesson_sources:
+            return await guided.synthesize(outline, course, source, self.llm, feedback)
         if self.llm:
             last = None
             for attempt in range(2):

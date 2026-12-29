@@ -110,10 +110,23 @@ export class Whiteboard {
     const cap = document.createElement("div");
     cap.className = "caption";
     cap.textContent = title || "";
-    const frame = createWidgetFrame({ html, title });
+    let frame = createWidgetFrame({ html, title });
     el.append(frame, cap);
     const item = this._place(el, layout, gate, "widget", uid);
     item.postControl = frame.hkPost;
+    if (document.body.classList.contains("with-source")) {
+      const reset = document.createElement("button");
+      reset.className = "chip reset-experiment";
+      reset.textContent = "复原实验";
+      reset.onclick = () => {
+        // Recreate the sandbox even when a generated experiment has no reset API.
+        const original = createWidgetFrame({ html, title });
+        frame.replaceWith(original);
+        frame = original;
+        item.postControl = frame.hkPost;
+      };
+      cap.append(" ", reset);
+    }
     item.controls = (controls || []).map((c) => ({ ...c, applied: false }));
     this.items.set(uid, item);
     if (gate == null) this._reveal(item, 0);

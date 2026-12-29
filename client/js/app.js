@@ -111,7 +111,15 @@ class App {
       tab.onclick = () => this.showSource(true, tab.dataset.panel);
     }
     await this.refreshCourses();
-    const requested = new URLSearchParams(location.search).get("course");
+    const params = new URLSearchParams(location.search);
+    if (params.get("create") === "guided" && !caps.student_only) {
+      $("genProfile").value = "guided";
+      $("genProfile").onchange();
+      $("generateModal").classList.add("open");
+      if (this.courses.length) await this.loadCourse(this.courses[0].course_id, { home: false, preview: true });
+      return;
+    }
+    const requested = params.get("course");
     const first = this.courses.find(c => c.course_id === requested) || this.courses[0];
     if (first) {
       const lesson = new URLSearchParams(location.search).get("lesson");
@@ -148,7 +156,7 @@ class App {
     }
   }
 
-  async loadCourse(courseId, { home = true, lesson = null } = {}) {
+  async loadCourse(courseId, { home = true, lesson = null, preview = false } = {}) {
     this.showSource(false);
     $("toggleSource").hidden = true;
     document.body.classList.remove("with-source");
@@ -163,6 +171,7 @@ class App {
       $("sourceError").textContent = "原课资料加载失败，可继续使用白板。";
       this.toast($("sourceError").textContent, true);
     }
+    if (preview) return;
     if (lesson && this.sessions.some(s => s.session_id === lesson)) await this.startSession(lesson);
     else if (home) this.openHome();
     else if (this.sessions.length) this.startSession(this.sessions[0].session_id);
@@ -332,8 +341,10 @@ class App {
     $("toggleSource").hidden = !linked;
     if (linked) {
       const paper = this.rail.source.format === "paper";
-      document.querySelector('[data-panel="media"]').textContent = paper ? "原文" : "原课";
-      $("toggleSource").textContent = paper ? "论文" : "原课";
+      const textOnly = paper && !this.rail.source.pdf && !this.rail.source.url;
+      document.querySelector('[data-panel="reading"]').hidden = textOnly;
+      document.querySelector('[data-panel="media"]').textContent = textOnly ? "教材" : paper ? "原文" : "原课";
+      $("toggleSource").textContent = textOnly ? "教材" : paper ? "论文" : "原课";
       localStorage.setItem("lesson/" + this.course.course_id, sessionId);
       $("sourceHeading").textContent = this.rail.source.title;
     }
@@ -692,6 +703,23 @@ class App {
     $("openGenerate").addEventListener("click", () => $("generateModal").classList.add("open"));
     $("closeGenerate").addEventListener("click", () => $("generateModal").classList.remove("open"));
     initSettings();
+    $("addSource").onclick = () => {
+      const row = document.createElement("div");
+      row.className = "row2";
+      row.innerHTML = '<label>授课素材<input type="file" accept=".json,.vtt,.srt,.ipynb,.py,.pdf,.txt,.md,.markdown"></label>' +
+        '<label>原课链接（可选）<input type="url" placeholder="https://…"></label><button class="pill btn">移除</button>' +
+        '<label class="supplement"><input type="checkbox">配给上一讲转写，按知识点对齐</label>';
+      row.querySelector("button").onclick = () => row.remove();
+      $("sourceRows").append(row);
+    };
+    $("genProfile").onchange = () => {
+      const guided = $("genProfile").value === "guided";
+      $("genSources").hidden = !guided;
+      if (guided && !$("sourceRows").children.length) $("addSource").click();
+      for (const id of ["singleFile", "singleText", "loadExample"]) $(id).style.display = guided ? "none" : "";
+      $("genMode").disabled = guided;
+      $("genMode").value = guided ? "llm" : "auto";
+    };
     $("ingestBtn").addEventListener("click", () => this.ingestAndPlan());
     $("buildBtn").addEventListener("click", () => this.buildFromPlan());
     $("backToImport").addEventListener("click", () => this.showGenStep("import"));
@@ -835,7 +863,7 @@ class App {
       link.className = "chip";
       const { start, page } = this.rail.unit;
       const paper = this.rail.source.format === "paper";
-      link.textContent = paper ? "原文 · 第 " + page + " 页" :
+      link.textContent = paper ? (this.rail.source.pdf ? "原文 · 第 " + page + " 页" : "查看教材") :
         "▷ 原课 " + Math.floor(start / 60) + ":" + String(Math.floor(start % 60)).padStart(2, "0");
       link.onclick = () => { this.showSource(true, "media"); this.rail.seekLesson(); };
       title.append(link);
@@ -1193,12 +1221,24 @@ class App {
     const content = $("genContent").value;
     const title = $("genTitle").value.trim();
     const mode = $("genMode").value;
-    if (!file && !content.trim()) { log.textContent = "请上传 PDF / Markdown，或粘贴讲义内容"; return; }
+    const guided = $("genProfile").value === "guided";
+    if (!guided && !file && !content.trim()) { log.textContent = "请上传 PDF / Markdown，或粘贴讲义内容"; return; }
     $("ingestBtn").disabled = true;
     log.textContent = "正在解析讲义…";
     try {
       const form = new FormData();
-      if (file) form.append("file", file); else form.append("content", content);
+      if (guided) {
+        const rows = $("sourceRows").children;
+        if (!rows.length) throw new Error("请添加授课素材");
+        for (const [i, row] of Array.from(rows).entries()) {
+          if (row.querySelector("[type=checkbox]").checked) form.append("attachments", String(i));
+          const source = row.querySelector("[type=file]").files[0];
+          if (!source) throw new Error("请选择文件或移除空白行");
+          form.append("sources", source);
+          form.append("links", row.querySelector("[type=url]").value.trim());
+        }
+      } else if (file) form.append("file", file);
+      else form.append("content", content);
       if (title) form.append("title", title);
       const res = await fetch("/api/v1/ingest", { method: "POST", body: form });
       if (!res.ok) throw new Error((await res.json()).detail || res.statusText);
@@ -1225,6 +1265,11 @@ class App {
     tree.innerHTML = "";
     const MEDIA = { board: "板书", illustration: "示意图", explorable: "探针图", threejs: "3D", reference_figure: "教材原图", mermaid: "流程图" };
     const plan = this.genPlan;
+    const locations = this.genDoc.locations;
+    if (locations) {
+      const covered = new Set(plan.chapters.flatMap(ch => ch.sessions.flatMap(s => s.source_sections)));
+      $("planHint").textContent = `素材片段覆盖 ${covered.size}/${this.genDoc.sections}。逐节检查学习目标和出处，可修改目标后生成。`;
+    } else $("planHint").textContent = "可调整每段使用的媒介和提问方式。";
     let lastUnit = null;
     plan.chapters.forEach((ch, ci) => {
       if (ch.unit && ch.unit !== lastUnit) {
@@ -1245,6 +1290,25 @@ class App {
         box.innerHTML = `<div class="t">${escapeHtml(s.title)} <span class="meta">${s.estimated_duration_min} 分钟</span> ${tags}</div>
           <div class="meta">目标：${escapeHtml(s.learning_goal)}</div>
           <div class="meta"><b>误区：</b>${escapeHtml(s.cognitive_hurdle || "—")}</div>`;
+        if (locations) {
+          box.querySelector(".meta:not(span)")?.remove();
+          const refs = document.createElement("div");
+          refs.className = "meta";
+          refs.textContent = s.source_sections.map(id => {
+            const sec = this.genDoc.outline.find(r => r.id === id);
+            return locations[id] + (sec.pages.length ? " · p." + sec.pages[0] : " · " + sec.heading);
+          }).join(" / ");
+          const goal = document.createElement("input");
+          goal.value = s.learning_goal;
+          goal.setAttribute("aria-label", "学习目标");
+          goal.oninput = () => { s.learning_goal = goal.value; };
+          box.append(refs, goal);
+          const flow = document.createElement("div");
+          flow.textContent = s.segments.map(g => g.title + (g.media === "explorable" ? "（实验）" : "")).join(" → ");
+          box.append(flow);
+          tree.appendChild(box);
+          return;
+        }
         const kind = document.createElement("select");
         kind.setAttribute("aria-label", "教学任务");
         for (const [key, label] of Object.entries({ "": "沿用教案", concept: "理解原理", problem: "独立解题",

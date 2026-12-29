@@ -57,7 +57,8 @@ class Unit(BaseModel, allow_inf_nan=False):
 
 class Source(BaseModel):
     title: str
-    url: str = Field(pattern=r"^https://")
+    url: str = Field(default="", pattern=r"^(?:https://.+)?$")
+    pdf_index: int = Field(default=0, ge=0)
     external_only: bool = False
     pdf: bool = False
     youtube: str = Field(default="", pattern=r"^(?:[a-zA-Z0-9_-]{11})?$")

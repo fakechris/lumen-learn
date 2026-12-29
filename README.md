@@ -33,6 +33,32 @@ export LUMEN_COURSES_ROOT="$PWD/lumen-learn-class/courses"   # serve its course 
 
 A tiny synthetic demo course ships here (`examples/courses/course_demo`) so the UI is never empty; real content comes from the companion repo or your own generation.
 
+## Generate a source-linked course
+
+On the author server, configure an LLM and open `/?create=guided` or select
+**从讲义生成 → 原课对照**. Add lectures in order. Timed inputs accept Lumen Pod
+JSON, a timed cue array, WebVTT or SRT. An optional HTTPS link opens the original.
+A video URL alone does not supply a transcript. PDF, Markdown, text, Python and
+Notebook files can form separate lectures. Tick the attachment box on a Notebook,
+code or text row following a timed lecture to align it to that lecture's lessons.
+The importer reads source text and stored PNG figures without executing uploaded code.
+Only upload materials you can share with the configured model and course learners.
+
+Review lesson goals, references and planned experiments before building. Coverage
+counts assigned source fragments, not semantic completeness. Each generated lesson
+has a prediction, problem setup, derivation, open task, worked check and separate
+transfer exercise. Audio uses the configured TTS engine. Failed coverage or final
+QA stops the guided build. Retrying the same reviewed plan can reuse compiled steps
+with matching lesson settings and existing media. The ordinary single-document
+workflow remains available without an LLM.
+
+The same multipart `POST /api/v1/ingest` accepts ordered `sources`, optional
+parallel `links` (empty for local files), and zero-based `attachments` indices.
+Pass the returned `doc_key` through the existing plan and build jobs in `llm` mode.
+Python callers can use `ContentPipeline.ingest_sources([(path, display_name, url), ...],
+title, attachments=[1])`, then await `plan(key, doc)` and `build(doc, plan)`.
+Serve the resulting output root to learners using the student listener.
+
 ## Video study
 
 Add a `watch.json` file alongside `course_structure.json` to link source material to native whiteboard lessons.

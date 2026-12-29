@@ -142,7 +142,8 @@ export class SourceRail {
     renderReading($("reading"), unit.reading);
     $("sourceRail").scrollTop = 0;
     if (source.format === "paper") {
-      $("pdf").href = this.url + "/paper#page=" + unit.page;
+      const query = source.pdf_index ? "?index=" + source.pdf_index : "";
+      $("pdf").href = this.url + "/paper" + query + "#page=" + unit.page;
       $("original").href = source.url.split("#")[0] + "#page=" + unit.page;
       $("paper").replaceChildren();
       if (source.pdf) {
@@ -211,6 +212,7 @@ export class SourceRail {
     $("connect").hidden = !s.youtube || !document.documentElement.dataset.companion;
     $("start").hidden = !s.youtube || s.external_only || paper;
     $("pdf").hidden = !paper || !s.pdf;
+    $("original").hidden = !s.url && !s.youtube;
     $("original").href = s.url;
     $("original").textContent = paper ? "打开论文 ↗" : "原课 ↗";
     $("paper").replaceChildren();
@@ -220,6 +222,7 @@ export class SourceRail {
     } else if (!paper) {
       const el = element($("screen"), "div");
       el.id = "player";
+      if (!s.youtube) $("screen").hidden = true;
       if (s.youtube) {
         el.tabIndex = 0;
         el.setAttribute("role", "button");

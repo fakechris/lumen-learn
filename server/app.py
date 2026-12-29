@@ -267,11 +267,11 @@ async def video_lesson(course_id: str, request: Request, response: Response):
 
 
 @app.get("/api/v1/courses/{course_id}/watch/paper")
-async def watch_paper(course_id: str):
+async def watch_paper(course_id: str, index: int = 0):
     from pathlib import Path
     root = store._course_dir(course_id)
     if root:
-        path = Path(root) / "reading.pdf"
+        path = Path(root) / (f"reading_{index}.pdf" if index else "reading.pdf")
         if path.is_file() and not path.is_symlink():
             return FileResponse(path, media_type="application/pdf")
     raise HTTPException(404, "未附带论文")
@@ -1105,10 +1105,36 @@ def _doc_summary(key: str, doc) -> dict:
 
 
 @app.post("/api/v1/ingest")
-async def ingest(file: Optional[UploadFile] = File(None), content: Optional[str] = Form(None),
+async def ingest(file: Optional[UploadFile] = File(None), sources: Optional[List[UploadFile]] = File(None),
+                 attachments: Optional[List[int]] = Form(None), links: Optional[List[str]] = Form(None),
+                 content: Optional[str] = Form(None),
                  title: Optional[str] = Form(None)):
     """Parse an uploaded PDF/Markdown file or pasted text into sections and figures."""
     pipeline = ContentPipeline(OUTPUT_ROOT, llm=llm, tts=tts, mode="auto")
+    if sources:
+        if file or content or len(sources) > 32 or (links and len(links) != len(sources)):
+            raise HTTPException(400, "请按顺序提供最多 32 份素材及对应原课链接")
+        import tempfile
+        with tempfile.TemporaryDirectory(dir=UPLOAD_DIR) as tmp:
+            files = []
+            for i, upload in enumerate(sources):
+                name = os.path.basename(upload.filename or "source")
+                path = os.path.join(tmp, f"{i}_{name}")
+                with open(path, "wb") as out:
+                    while part := await upload.read(1024 * 1024):
+                        out.write(part)
+                files.append((path, name, links[i].strip() if links else ""))
+            try:
+                key, doc = await asyncio.to_thread(pipeline.ingest_sources, files, title, attachments or ())
+            except Exception as e:
+                raise HTTPException(400, f"素材解析失败 {e}") from e
+        locations = {}
+        for src in doc.lesson_sources:
+            for ref in src.supplements:
+                locations[ref] = "配套教材"
+            for ref, start in zip(src.section_ids, src.starts):
+                locations[ref] = f"{src.title} · {int(start)//60}:{int(start)%60:02d}" if src.track else src.title
+        return {**_doc_summary(key, doc), "locations":locations}
     if file is not None:
         safe = os.path.basename(file.filename or "upload")
         path = os.path.join(UPLOAD_DIR, f"{uuid.uuid4().hex[:8]}_{safe}")
@@ -1179,6 +1205,12 @@ async def build_course(req: BuildRequest):
     doc = pipeline.docs.load(req.doc_key)
     if doc is None:
         raise HTTPException(404, "document not found; ingest first")
+    if doc.lesson_sources:
+        from src.content.guided import validate
+        try:
+            validate(doc, plan)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
     pipeline.docs.save_plan(req.doc_key, plan)
 
     async def run() -> None:

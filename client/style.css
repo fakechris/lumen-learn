@@ -494,3 +494,12 @@ svg.concept-map path.lit { stroke: #c0392b !important; }
 #labEditor section input { display:block; width:100%; box-sizing:border-box; }
 #labEditor input[type=number] { width:6em; }
 #labs section:not(:empty) { background:#eff8f5; border-radius:12px; padding:12px; margin-top:10px; }
+#genSources:not([hidden]) { display:grid; gap:10px }
+#sourceRows .row2 { grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto; margin-bottom:10px; align-items:end }
+#sourceRows input { min-width:0 }
+#addSource { justify-self:start }
+.plan-session > input { width:100%; margin:8px 0 }
+@media (max-width:680px) {
+  #sourceRows .row2, #panelImport .row2 { grid-template-columns:minmax(0,1fr) }
+}
+#sourceRows .supplement { grid-column:1/-1; flex-direction:row; align-items:center }
