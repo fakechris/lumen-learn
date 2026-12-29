@@ -335,13 +335,15 @@ async def read_lab(round_id: int, request: Request, response: Response):
 
 @app.post("/api/v1/courses/{course_id}/labs")
 async def start_lab(course_id: str, body: LabStart, request: Request, response: Response):
-    if not store.get_course(course_id) or body.kind not in lab_quiz.TOPICS:
+    course = store.get_course(course_id)
+    if not course or body.kind not in lab_quiz.TOPICS:
         raise HTTPException(404, "课程或实验不存在")
     learner = _learner_id(request, response)
     db = get_db(OUTPUT_ROOT)
     last = db.lab_rounds(learner, course_id, body.kind, body.inverse)
     config = lab_quiz.sample(body.kind, json.loads(last[0]["config"]) if last else None)
-    return lab_quiz.view(db.open_lab(learner, course_id, body.kind, body.inverse, config))
+    binding = (await asyncio.to_thread(lab_quiz.bindings, course, store)).get(body.kind)
+    return lab_quiz.view(db.open_lab(learner, course_id, body.kind, body.inverse, config, binding))
 
 
 @app.post("/api/v1/labs/{round_id}/answer")
@@ -358,6 +360,7 @@ async def answer_lab(round_id: int, body: LabAnswer, request: Request, response:
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
         row = db.finish_lab(learner, round_id, value, correct)
+    lab_quiz.credit(db, store, row)
     return lab_quiz.view(row)
 
 
@@ -387,8 +390,9 @@ async def study_report(course_id: str, request: Request, response: Response):
     db = get_db(OUTPUT_ROOT)
     events = db.exercise_events(course_id, learner)
     checks = transfer.opportunities(db, store, course, learner)
-    path = study.study_path(course, events, store, checks)
-    return {"path": path, "transfers": checks, "can_generate": llm is not None,
+    labs = await asyncio.to_thread(lab_quiz.progress, db, learner, course, store)
+    path = study.study_path(course, events, store, checks, labs)
+    return {"path": path, "labs": labs, "transfers": checks, "can_generate": llm is not None,
             "history": [_public_note(n) for n in db.notes(learner)]}
 
 

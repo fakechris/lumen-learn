@@ -10,7 +10,7 @@ from src.content.transfer import unresolved as needs_followup
 from src.llm.client import extract_json
 
 
-def study_path(course, events, store=None, transfers=()):
+def study_path(course, events, store=None, transfers=(), labs=()):
     groups = defaultdict(list)
     for e in events:
         if e["correct"] is not None:
@@ -34,16 +34,20 @@ def study_path(course, events, store=None, transfers=()):
             last[e["exercise_id"]] = e
         gaps = [e for e in last.values() if not e["correct"] or e["assisted"]]
         missed = unresolved[s.session_id]
-        secure = len(last) >= 3 and not gaps and not missed
+        experiments = [lab for lab in labs if lab["sid"] == s.session_id]
+        weak = sum(not lab["correct"] for lab in experiments)
+        secure = len(last) >= 3 and not gaps and not missed and not weak
         trend = [bool(e["correct"] and not e["assisted"]) for e in history]
         rows.append(dict(sid=s.session_id, title=s.title, concept=s.core_concept,
                          count=len(history), independent=sum(trend), items=len(last),
                          recent=trend[-10:], gaps=len(gaps),
-                         transfer_gaps=missed,
-                         level="novice" if gaps or missed else "fast" if secure else "standard",
+                         transfer_gaps=missed, lab_gaps=weak,
+                         level="novice" if gaps or missed or weak else "fast" if secure else "standard",
                          reason=f"隔天新题还有 {missed} 道未答对，先补讲" if missed else
+                         f"{weak} 项实验待纠正" if weak else
                          f"{len(gaps)} 道仍需帮助" if gaps else
                          "至少三道不同题最近均独立答对" if secure else
+                         "实验已答对，继续课后练习" if experiments and not history else
                          "还未练习" if not history else "继续巩固，独立证据不足"))
     # Stable order within each tier, retaining the author's sequence.
     return sorted(rows, key=lambda r: ({"novice": 0, "standard": 1, "fast": 2}[r["level"]], bool(r["count"])))

@@ -54,6 +54,7 @@ class SessionOutline(BaseModel):
     title: str
     learning_goal: str
     core_concept: str
+    lab_topics: List[Literal["ohm", "perimeter", "map_scale", "binary"]] = Field(default_factory=list)
     cognitive_hurdle: str = ""
     source_sections: List[str] = Field(default_factory=list)
     estimated_duration_min: int = 5

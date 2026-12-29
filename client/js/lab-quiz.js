@@ -54,7 +54,7 @@ function diagram(host, item) {
   }
 }
 
-export function mountLabs(panel, course) {
+export function mountLabs(panel, course, onAnswer) {
   if (panel.course === course) return;
   panel.course = course;
   panel.open = false;
@@ -69,7 +69,7 @@ export function mountLabs(panel, course) {
   mode.add(new Option("反求参数","1"));
   const url = "/api/v1/courses/" + course.course_id + "/labs";
   const start = button(toolbar,"出题",()=>send(url,{kind:topic.value,inverse:mode.value==="1"}));
-  const message = element(body,"p","先独立作答，再调整参数验证。只计首次提交，实验成绩单独记录。");
+  const message = element(body,"p","先独立作答，再调整参数验证。只计首次提交，关联小节的实验会计入掌握度。");
   message.setAttribute("role","status");
   const stage = element(body,"div"), history = element(body,"details");
   let revision = 0;
@@ -77,6 +77,7 @@ export function mountLabs(panel, course) {
     stage.replaceChildren();
     topic.value=item.kind;
     mode.value=item.inverse?"1":"0";
+    element(stage,"small",item.concept ? "出题时关联知识点 · " + item.concept : "独立实验 · 不计入小节掌握度");
     element(stage,"strong",item.question);
     if (item.html) {
       start.disabled = false;
@@ -130,12 +131,40 @@ export function mountLabs(panel, course) {
       const item=await res.json();
       if (panel.course!==course) return;
       if (!res.ok) throw new Error(item.detail || "提交失败");
-      message.textContent="仅记录首次作答 · 实验成绩单独保存";
+      message.textContent="每题仅记录首次有效作答";
       show(item);
       if (data) void recent();
+      if (data && item.html) onAnswer?.();
     } catch (e) { if (panel.course===course) message.textContent=e.message; }
     finally { if (panel.course===course) body.inert=false; }
   }
   body.inert=false;
+  panel.review = (item, retry) => {
+    panel.open = true;
+    if (retry) send(url, { kind:item.kind, inverse:item.inverse });
+    else send("/api/v1/labs/" + item.id);
+    panel.scrollIntoView({block:"start"});
+  };
   panel.ontoggle=()=>{if(panel.open) recent();};
+}
+
+export function showLabProgress(host, labs, panel) {
+  if (!labs?.length) return;
+  const weak = labs.filter(lab => !lab.correct);
+  const list = element(host, "details");
+  list.className = "transfer";
+  list.open = weak.length > 0;
+  element(list, "summary", "实验错题与进度 · " + weak.length + " 项待纠正");
+  element(list, "p", "按主题和方向分别记录。换参数独立答对后，移出待纠正列表，保留原有记录。");
+  for (const item of [...weak, ...labs.filter(lab => lab.correct)]) {
+    const row = element(list, "section");
+    const name = topics[item.kind][0] + (item.inverse ? " · 反求参数" : " · 读图计算");
+    element(row, "strong", name + (item.correct ? " · 最近答对" : " · 待纠正"));
+    element(row, "p", (item.concept || "独立实验") + " · 累计答对 " + item.hits + "/" + item.attempts);
+    button(row, "回看第 " + item.id + " 题", () => panel.review(item, false));
+    if (item.correct && item.mistake) {
+      button(row, "回看上次错题", () => panel.review({id:item.mistake}, false));
+    }
+    if (!item.correct) button(row, "换参数纠错", () => panel.review(item, true));
+  }
 }

@@ -1,3 +1,4 @@
+import { showLabProgress } from "./lab-quiz.js";
 import { showTransfers } from "./transfer.js";
 import { renderExam } from "./exam.js";
 
@@ -48,7 +49,7 @@ export async function showStudy(host, app, course) {
   try {
     const res = await fetch(`/api/v1/courses/${course.course_id}/study`);
     if (!res.ok) throw new Error("学习记录读取失败");
-    const { path, history, transfers, can_generate } = await res.json();
+    const { path, history, transfers, can_generate, labs } = await res.json();
     if (host.stamp !== stamp || !path.length) return;
     const start = (s) => app.startSession(s.sid, null, { level: s.level, skipEntry: s.level !== "standard" });
     const names = { novice: "补讲", standard: "学习", fast: "快进" };
@@ -56,6 +57,7 @@ export async function showStudy(host, app, course) {
     element(host, "b", `下一步 · ${top.title}`);
     button(host, names[top.level], () => start(top));
     element(host, "small", top.reason);
+    showLabProgress(host, labs, document.getElementById("labs"));
     showTransfers(host, transfers, can_generate, app, course);
     const report = element(host, "details");
     element(report, "summary", "学习报告与推荐顺序");
@@ -64,7 +66,8 @@ export async function showStudy(host, app, course) {
       const line = element(report, "section");
       button(line, names[row.level], () => start(row));
       element(line, "strong", row.title);
-      element(line, "p", `${row.concept || ""} · ${row.reason} · 独立答对 ${row.independent}/${row.count} 次`);
+      const stats = row.count ? `课后练习独立答对 ${row.independent}/${row.count} 次` : "尚无课后练习记录";
+      element(line, "p", `${row.concept || ""} · ${row.reason} · ${stats}`);
       element(line, "span", row.recent.map(ok => ok ? "✓" : "○").join(" "));
     }
     if (!history.length) return;
