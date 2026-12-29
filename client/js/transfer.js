@@ -30,6 +30,7 @@ function present(host, item, app, course) {
       if (!result.correct) {
         element(host, "p", "明天可再试一道不同的新题。");
       }
+      document.getElementById("sprint").checked?.(host.closest("section").dataset.event);
       button(host, "更新学习报告", () => {
         if (app.course === course) app.openHome();
       });
@@ -48,6 +49,7 @@ export function showTransfers(parent, cards, enabled, app, course) {
   element(list, "p", "换个场景再试，看看能否用上同一个方法。新题不会覆盖原题记录。");
   for (const card of cards) {
     const row = element(list, "section");
+    row.dataset.event = card.event;
     element(row, "strong", card.title);
     const last = card.attempts.at(-1);
     const exercise = element(row, "div");

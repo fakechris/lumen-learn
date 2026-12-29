@@ -390,7 +390,7 @@ svg.concept-map path.lit { stroke: #c0392b !important; }
 
 #recall { padding:16px 20px; border-radius:16px; background:#eff6ff; color:#1e3a5f; }
 #recall header, #recall details > div { display:flex; align-items:center; gap:12px; flex-wrap:wrap; }
-#recall b, #recall details > div > div { flex:1; min-width:180px; }
+#recall .recall-heading, #recall details > div > div { flex:1; min-width:180px; }
 #recall summary { margin-top:10px; font-size:.9rem; cursor:pointer; }
 #recall details > div { padding:12px 0; border-top:1px solid #d4e4f5; margin-top:10px; }
 #recall p { margin:4px 0; overflow-wrap:anywhere; }
@@ -467,3 +467,6 @@ svg.concept-map path.lit { stroke: #c0392b !important; }
 #study .transfer > summary { color:#066959; font-weight:600; }
 #study .transfer button { text-align:left; margin:5px 0; display:block; }
 #study .transfer details { font-size:.86rem; }
+#recall .recall-heading small, #study > small { display:block; margin:4px 0; line-height:1.5; }
+#study > small { color:#35645c; }
+#sprint section:has(button:focus-visible), #study .transfer section:focus-within { outline:2px solid #16866e; outline-offset:3px; }

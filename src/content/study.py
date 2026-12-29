@@ -6,14 +6,19 @@ from typing import Literal
 from pydantic import BaseModel, Field, StrictInt
 
 from src.content.recall import item_version
+from src.content.transfer import unresolved as needs_followup
 from src.llm.client import extract_json
 
 
-def study_path(course, events, store=None):
+def study_path(course, events, store=None, transfers=()):
     groups = defaultdict(list)
     for e in events:
         if e["correct"] is not None:
             groups[e["session_id"]].append(e)
+    unresolved = defaultdict(int)
+    for t in transfers:
+        if needs_followup(t):
+            unresolved[t["sid"]] += 1
     rows = []
     for s in course.all_sessions():
         history = groups[s.session_id]
@@ -28,13 +33,16 @@ def study_path(course, events, store=None):
         for e in history:
             last[e["exercise_id"]] = e
         gaps = [e for e in last.values() if not e["correct"] or e["assisted"]]
-        secure = len(last) >= 3 and not gaps
+        missed = unresolved[s.session_id]
+        secure = len(last) >= 3 and not gaps and not missed
         trend = [bool(e["correct"] and not e["assisted"]) for e in history]
         rows.append(dict(sid=s.session_id, title=s.title, concept=s.core_concept,
                          count=len(history), independent=sum(trend), items=len(last),
                          recent=trend[-10:], gaps=len(gaps),
-                         level="novice" if gaps else "fast" if secure else "standard",
-                         reason=f"{len(gaps)} 道仍需帮助" if gaps else
+                         transfer_gaps=missed,
+                         level="novice" if gaps or missed else "fast" if secure else "standard",
+                         reason=f"隔天新题还有 {missed} 道未答对，先补讲" if missed else
+                         f"{len(gaps)} 道仍需帮助" if gaps else
                          "至少三道不同题最近均独立答对" if secure else
                          "还未练习" if not history else "继续巩固，独立证据不足"))
     # Stable order within each tier, retaining the author's sequence.

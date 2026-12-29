@@ -58,12 +58,12 @@ async def generate(llm, session, ex, prior):
     return dict(stem=q.stem, options=q.options, answer=q.correct_index, explanation=review.explanation)
 
 
-def opportunities(db, store, course, learner, today=None):
+def opportunities(db, store, course, learner, today=None, only=None):
     """Keep the latest mistake per current item, even after a successful retry."""
     today = today or date.today()
     cid = course.course_id
     wrong = {}
-    sessions = {s.session_id for s in course.all_sessions()}
+    sessions = {s.session_id for s in course.all_sessions() if not only or s.session_id == only}
     for e in db.exercise_events(cid, learner):
         rid = e.get("response_id") or ""
         if e["correct"] == 0 and rid.startswith(("practice:", "recall:")):
@@ -105,3 +105,14 @@ def public(row):
         item.update(choice=row["choice"], correct=bool(row["correct"]), answered=row["answered"],
                     answer=data["answer"], explanation=data["explanation"])
     return item
+
+
+def unresolved(card):
+    # An opened question is not a result. Keep the most recent submitted verdict.
+    return next((not a["correct"] for a in reversed(card["attempts"]) if "answered" in a), False)
+
+
+def missed_in(db, store, course, learner, sid):
+    if not course:
+        return 0
+    return sum(unresolved(c) for c in opportunities(db, store, course, learner, only=sid))

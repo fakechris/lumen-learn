@@ -29,7 +29,10 @@ export async function showRecall(host, app, course) {
       };
     };
     const row = make(host, "header", "");
-    make(row, "b", `到期 ${plan.due} 题 · 薄弱 ${plan.weak} 题`);
+    const label = make(row, "div", "");
+    label.className = "recall-heading";
+    make(label, "small", "原题复习");
+    make(label, "b", `到期 ${plan.due} 题 · 薄弱 ${plan.weak} 题`);
     if (due.length) action(row, "开始复习", due);
     if (weak.length && weak.some(c => !c.ready)) action(row, "重练薄弱题", weak);
     const details = make(host, "details", "");

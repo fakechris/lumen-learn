@@ -89,3 +89,28 @@ def test_concurrent_submits_cannot_rewrite_result(setup):
     with ThreadPoolExecutor(2) as pool:
         responses = list(pool.map(lambda i: db.answer_transfer(owner, item["id"], i, date.today().isoformat()), [0,1]))
     assert transfer.public(responses[0]) == transfer.public(responses[1])
+
+
+def test_transfer_informs_plan_and_entry_but_not_original_score(setup):
+    api, db, path, model = setup
+    original = api.get(HOME + "/study").json()["path"][0]
+    assert original["level"] == "standard"
+    short = api.post(HOME + "/sprint", json={"minutes":2}).json()
+    assert short["spent"] == 2 and short["checks"][0]["transfer"]
+    question = api.post(path).json()
+    assert not api.post(f"/api/v1/transfer/{question['id']}/submit?choice=0").json()["correct"]
+    plan = api.post(HOME + "/sprint", json={"minutes":5}).json()
+    assert "隔天新题" in plan["lessons"][0]["reason"]
+    lesson = api.get(HOME + "/study").json()["path"][0]
+    assert lesson["level"] == "novice" and lesson["transfer_gaps"] == 1
+    assert lesson["independent"] == original["independent"] and lesson["gaps"] == 0
+    entry = HOME + "/sessions/sess_1/entry"
+    assert api.get(entry).json()["evidence"]["transfer_misses"] == 1
+    assert TestClient(api.app).get(entry).json()["level"] == "standard"
+    db._exec("UPDATE transfer_attempts SET answered=?", ((date.today()-timedelta(days=1)).isoformat(),))
+    model.stem = "不同数据下选哪种方法？"
+    fresh = api.post(path).json()
+    assert api.get(entry).json()["level"] == "novice"
+    assert api.post(f"/api/v1/transfer/{fresh['id']}/submit?choice=1").json()["correct"]
+    assert api.get(entry).json()["level"] == "standard"
+    assert api.get(HOME + "/study").json()["path"][0]["transfer_gaps"] == 0

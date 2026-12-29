@@ -4,8 +4,9 @@ from math import ceil
 
 from src.content.adaptive import prereq_sessions
 from src.content.concept_map import load_map
-from src.content.recall import REVIEW_KINDS, queue
+from src.content.recall import REVIEW_KINDS, item_version, queue
 from src.content.study import study_path
+from src.content.transfer import opportunities
 
 
 def select_tasks(tasks, budget):
@@ -50,9 +51,17 @@ def select_tasks(tasks, budget):
     return [ordered[i] for i in picks], set(pending)
 
 
-def sprint(course, store, db, learner, minutes, frequencies):
+def sprint(course, store, db, learner, minutes, frequencies, can_generate=False):
     cid = course.course_id
-    rows = {r["sid"]: r for r in study_path(course, db.exercise_events(cid, learner), store)}
+    transfers = opportunities(db, store, course, learner)
+    rows = {r["sid"]: r for r in study_path(course, db.exercise_events(cid, learner), store, transfers)}
+    due_transfers = {}
+    for t in transfers:
+        if t["status"] != "ready":
+            continue
+        open_item = t["attempts"] and "answered" not in t["attempts"][-1]
+        if can_generate or open_item:
+            due_transfers[t["version"]] = t["event"]
     cmap = load_map(store._course_dir(cid))
     ready = {sid for sid, row in rows.items() if row["level"] == "fast"}
     cards = defaultdict(list)
@@ -70,7 +79,7 @@ def sprint(course, store, db, learner, minutes, frequencies):
         needs = [p for p in prereq_sessions(course, cmap, sid) if p not in ready]
         due = sum(c["ready"] for c in cards[sid])
         freq = frequencies.get(sid, 0)
-        weight = (1 if sid in ready else 3) + 5 * min(row["gaps"], 3) + min(due, 3) + min(freq, 6)
+        weight = (1 if sid in ready else 3) + 5 * min(row["gaps"] + row["transfer_gaps"], 3) + min(due, 3) + min(freq, 6)
         reasons = [row["reason"]]
         if due:
             reasons.append(f"{due} 道到期")
@@ -82,17 +91,23 @@ def sprint(course, store, db, learner, minutes, frequencies):
         for ex in session.exercises:
             if ex.kind not in REVIEW_KINDS or not ex.exercise_id:
                 continue
+            transfer_event = due_transfers.get(item_version(cid, sid, ex))
+            if transfer_event:
+                checks.append(dict(session_id=sid, title=lesson.title, minutes=2, transfer=transfer_event,
+                                   reason="先做隔天新题，再看讲解", value=weight))
+                continue
             card = by_id.get(ex.exercise_id, {})
             if card and not card["review_id"]:
                 continue
             checks.append(dict(session_id=sid, exercise_id=ex.exercise_id, title=lesson.title,
                                stem=ex.stem, review_id=card.get("review_id"), minutes=2,
                                reason=card.get("reason", "独立自测"), value=weight + 10 * bool(card)))
-    reserve = max(1, round(minutes / 5))
+    reserve = max(2 if due_transfers else 1, round(minutes / 5))
     lessons, blocked = select_tasks(tasks, minutes - reserve)
     chosen = {t["sid"] for t in lessons}
     spent = sum(t["minutes"] for t in lessons)
-    checks.sort(key=lambda q: (not q["review_id"], q["session_id"] not in chosen, -q["value"]))
+    checks.sort(key=lambda q: ("transfer" not in q, not q.get("review_id"),
+                               q["session_id"] not in chosen, -q["value"]))
     # A diagnostic question can stand alone, even when a lecture doesn't fit.
     checks = checks[:min(10, (minutes - spent) // 2)]
     spent += 2 * len(checks)

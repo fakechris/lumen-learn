@@ -321,7 +321,7 @@ async def study_sprint(course_id: str, req: SprintRequest, request: Request, res
     if any(n < 1 or n > 60 for n in req.frequencies.values()):
         raise HTTPException(400, "题目数量超出范围")
     learner = _learner_id(request, response)
-    return await asyncio.to_thread(sprint, course, store, get_db(OUTPUT_ROOT), learner, req.minutes, req.frequencies)
+    return await asyncio.to_thread(sprint, course, store, get_db(OUTPUT_ROOT), learner, req.minutes, req.frequencies, llm is not None)
 
 
 @app.get("/api/v1/courses/{course_id}/study")
@@ -332,8 +332,8 @@ async def study_report(course_id: str, request: Request, response: Response):
     learner = _learner_id(request, response)
     db = get_db(OUTPUT_ROOT)
     events = db.exercise_events(course_id, learner)
-    path = study.study_path(course, events, store)
     checks = transfer.opportunities(db, store, course, learner)
+    path = study.study_path(course, events, store, checks)
     return {"path": path, "transfers": checks, "can_generate": llm is not None,
             "history": [_public_note(n) for n in db.notes(learner)]}
 
@@ -796,7 +796,8 @@ async def session_entry(course_id: str, session_id: str, request: Request, respo
     db = get_db(OUTPUT_ROOT)
     profile = db.profile(course_id, learner)
     entry = decide_level(db, course_id, session_id, prereqs, profile.get("level"),
-                         learner_id=learner)
+                         learner_id=learner,
+                         transfer_misses=transfer.missed_in(db, store, course, learner, session_id))
     questions = diagnosis_questions(store, course_id, prereqs) if entry.needs_diagnosis else []
     titles = {s.session_id: s.title for s in course.all_sessions()}
     return {"level": entry.level, "reason": entry.reason, "needs_diagnosis": bool(questions),
@@ -857,7 +858,8 @@ async def answer_entry_diagnosis(course_id: str, session_id: str, req: Diagnosis
     learner = _learner_id(request, response)
     profile = db.profile(course_id, learner)
     entry = decide_level(db, course_id, session_id, prereqs, profile.get("level"),
-                         diagnosis=diagnosis, learner_id=learner)
+                         diagnosis=diagnosis, learner_id=learner,
+                         transfer_misses=transfer.missed_in(db, store, course, learner, session_id))
     return {"level": entry.level, "reason": entry.reason, "accuracy": round(accuracy, 2), "n": len(asked),
             "needs_confirm": confirm_q is not None, "confirm_question": confirm_q, "evidence": entry.evidence}
 
