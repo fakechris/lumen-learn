@@ -244,7 +244,53 @@ async def get_course(course_id: str):
     course = store.get_course(course_id)
     if not course:
         raise HTTPException(404, "course not found")
-    return course.model_dump(mode="json")
+    data = course.model_dump(mode="json")
+    data["has_video_class"] = os.path.isfile(os.path.join(store._course_dir(course_id), "watch.json"))
+    return data
+
+
+@app.get("/api/v1/courses/{course_id}/watch")
+async def video_lesson(course_id: str, request: Request, response: Response):
+    from src.content.watch import load
+    course = store.get_course(course_id)
+    if not course:
+        raise HTTPException(404, "课程不存在")
+    try:
+        sources = await asyncio.to_thread(load, store._course_dir(course_id), course)
+    except FileNotFoundError:
+        raise HTTPException(404, "课程未配置视频或字幕文件缺失")
+    except (ValueError, KeyError, TypeError, AttributeError):
+        raise HTTPException(422, "请检查视频课件、时间轴和小节编号")
+    learner = _learner_id(request, response)
+    return dict(title=course.title, sources=sources,
+                notes=get_db(OUTPUT_ROOT).video_notes(learner, course_id))
+
+
+@app.get("/api/v1/courses/{course_id}/watch/paper")
+async def watch_paper(course_id: str):
+    from pathlib import Path
+    root = store._course_dir(course_id)
+    if root:
+        path = Path(root) / "reading.pdf"
+        if path.is_file() and not path.is_symlink():
+            return FileResponse(path, media_type="application/pdf")
+    raise HTTPException(404, "未附带论文")
+
+
+class VideoNote(BaseModel, allow_inf_nan=False):
+    sid: str
+    position: float = Field(ge=0)
+    note: str = Field(max_length=10000)
+
+
+@app.put("/api/v1/courses/{course_id}/watch")
+async def video_note(course_id: str, body: VideoNote, request: Request, response: Response):
+    course = store.get_course(course_id)
+    if not course or body.sid not in {s.session_id for s in course.all_sessions()}:
+        raise HTTPException(404, "小节不存在")
+    get_db(OUTPUT_ROOT).save_video_note(_learner_id(request, response), course_id,
+                                      body.sid, body.note, body.position)
+    return {"ok": True}
 
 
 @app.get("/api/v1/courses/{course_id}/sessions/{session_id}")

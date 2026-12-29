@@ -104,7 +104,9 @@ class App {
     $("capsPill").textContent = caps.llm.configured ? `LLM ${caps.llm.model} · TTS ${caps.tts.engine}` : `无 LLM · TTS ${caps.tts.engine}`;
     $("capsPill").classList.toggle("warn", !caps.llm.configured);
     await this.refreshCourses();
-    if (this.courses.length) await this.loadCourse(this.courses[0].course_id);
+    const requested = new URLSearchParams(location.search).get("course");
+    const first = this.courses.find(c => c.course_id === requested) || this.courses[0];
+    if (first) await this.loadCourse(first.course_id);
   }
 
   async refreshCourses() {
@@ -159,6 +161,8 @@ class App {
     if (!c) return;
     $("homeKicker").textContent = `${c.chapters.length} 讲 · ${this.sessions.length} 节 · ${c.generation_mode}`;
     $("homeTitle").textContent = c.title;
+    $("watchLink").hidden = !c.has_video_class;
+    $("watchLink").href = "/watch.html?course=" + encodeURIComponent(c.course_id);
     $("homeOverview").textContent = c.overview || "";
     // four-axis mastery from the server (evidence: 提问回答 / 练习 / 讲给我听)
     const stamp = this.homeStamp = Symbol();

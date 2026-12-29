@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>对照课堂 · Lumen Learn</title>
+<link rel="stylesheet" href="/watch.css">
+<header><a id="home" href="/">← Lumen Learn</a><b id="title">对照课堂</b><span id="state" role="status">读取课程…</span></header>
+<main hidden>
+<nav id="chapters" aria-label="原课"></nav>
+<div class="columns">
+<section class="media">
+<div id="screen"><div id="player"></div></div>
+<div id="tools">
+<button id="start">载入原视频</button><label class="file">本地视频<input type="file" id="file" accept="video/*,audio/*"></label>
+<label id="podLabel" class="file">载入 Pod 转写<input type="file" id="pod" accept=".json"></label>
+<a id="pdf" target="_blank" rel="noopener" hidden>本地 PDF ↗</a>
+<a id="original" target="_blank" rel="noopener">原课 ↗</a>
+<label id="sync"><input type="checkbox" id="follow" checked> 同步讲解</label>
+</div>
+<div id="parallel"><button id="connect" hidden>连接原课标签页</button>
+<button id="readAlong">▶ 时间轴跟读</button><button id="back">−10 秒</button>
+<input id="scrub" type="range" min="0" step="0.1" aria-label="跟读时间"><span id="elapsed"></span></div>
+<div id="notice" role="status"></div><small id="credit"></small>
+<div id="timeline">
+<div class="search"><input id="search" type="search" placeholder="搜索字幕或导读" aria-label="搜索字幕或导读"><button id="locate">定位当前句</button></div>
+<div id="cues"></div>
+</div>
+<div id="paper"></div>
+</section>
+<section class="lesson">
+<div class="line"><button id="prev" aria-label="上一节">←</button><select id="units" aria-label="小节目录"></select><button id="next" aria-label="下一节">→</button></div>
+<div class="line"><button id="replay"></button><button id="save">保存进度</button><span id="saved"></span></div>
+<nav id="tabs" aria-label="学习方式"></nav>
+<article id="body"></article>
+</section></div>
+</main>
+<script type="module" src="/js/watch.js"></script>
+</html>

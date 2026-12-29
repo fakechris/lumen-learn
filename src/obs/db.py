@@ -58,6 +58,9 @@ CREATE TABLE IF NOT EXISTS learner_events_v2 (
   kind TEXT, correct INTEGER, quality REAL, detail TEXT, attempt_id TEXT,
   response_id TEXT, assisted INTEGER DEFAULT 0, exercise_id TEXT, review TEXT);
 CREATE INDEX IF NOT EXISTS learner_events_v2_session ON learner_events_v2(learner_id, course_id, session_id, id);
+CREATE TABLE IF NOT EXISTS video_notes (
+  learner_id TEXT, course_id TEXT, sid TEXT, note TEXT, position REAL, updated REAL,
+  PRIMARY KEY(learner_id,course_id,sid));
 CREATE TABLE IF NOT EXISTS lab_plans (
   course_id TEXT NOT NULL, revision INTEGER NOT NULL, cutoff INTEGER NOT NULL,
   steps TEXT NOT NULL, PRIMARY KEY(course_id,revision));
@@ -283,6 +286,14 @@ class DB:
                 quality, (detail or "")[:300], attempt_id, response_id, int(assisted), exercise_id, review))
             self._conn.commit()
             return int(cur.lastrowid), bool(cur.rowcount)
+
+    def video_notes(self, learner, course):
+        return self._rows("SELECT sid,note,position FROM video_notes WHERE learner_id=? AND course_id=? "
+                          "ORDER BY updated DESC", (learner, course))
+
+    def save_video_note(self, learner, course, sid, note, position):
+        self._exec("INSERT OR REPLACE INTO video_notes VALUES (?,?,?,?,?,?)",
+                   (learner, course, sid, note, position, time.time()))
 
     def publish_lab_plan(self, course, revision, steps):
         # Save the last issued round atomically. A pending old question stays in its own cohort.
