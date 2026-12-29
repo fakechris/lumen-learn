@@ -29,7 +29,7 @@ from src.content.feynman import FeynmanSession, MAX_ROUNDS, feynman_summary, fey
 from src.content.pipeline import ContentPipeline
 from src.protocol.session import CourseStructure
 from src.content.store import CourseStore
-from src.content import lab_quiz, recall, study, transfer
+from src.content import lab_plan, lab_quiz, recall, study, transfer
 from src.llm.client import make_client
 from src.llm.usage import GLOBAL_LEDGER
 from src.obs.db import get_db
@@ -319,10 +319,32 @@ class LabAnswer(BaseModel):
 @app.get("/api/v1/courses/{course_id}/labs")
 async def lab_history(course_id: str, request: Request, response: Response):
     learner = _learner_id(request, response)
-    rows = get_db(OUTPUT_ROOT).lab_rounds(learner, course_id)
-    return {"items": [dict(id=row["id"], kind=row["kind"], inverse=bool(row["inverse"]),
+    db = get_db(OUTPUT_ROOT)
+    rows = db.lab_rounds(learner, course_id)
+    return {"plan": lab_plan.student(db, course_id, learner), "items": [dict(id=row["id"], kind=row["kind"], inverse=bool(row["inverse"]),
                            correct=None if row["response"] is None else bool(row["correct"]))
                       for row in rows]}
+
+
+@app.put("/api/v1/courses/{course_id}/lab-plan")
+async def publish_lab_plan(course_id: str, body: lab_plan.Publication):
+    if not store.get_course(course_id):
+        raise HTTPException(404, "课程不存在")
+    db = get_db(OUTPUT_ROOT)
+    if not db.publish_lab_plan(course_id, body.revision, [step.model_dump() for step in body.steps]):
+        raise HTTPException(409, "任务已更新，请重新加载后再发布")
+    return {"revision": body.revision + 1}
+
+
+@app.get("/api/v1/courses/{course_id}/lab-plan")
+async def lab_report(course_id: str, revision: Optional[int] = None):
+    if not store.get_course(course_id):
+        raise HTTPException(404, "课程不存在")
+    db = get_db(OUTPUT_ROOT)
+    plan = db.lab_plan(course_id, revision)
+    if revision is not None and not plan["revision"]:
+        raise HTTPException(404, "任务版本不存在")
+    return await asyncio.to_thread(lab_plan.report, db, course_id, plan)
 
 
 @app.get("/api/v1/labs/{round_id}")

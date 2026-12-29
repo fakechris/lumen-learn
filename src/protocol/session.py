@@ -48,13 +48,16 @@ class SegmentPlan(BaseModel):
 LessonKind = Literal["concept", "problem", "practice", "history", "recall"]
 
 
+LabTopic = Literal["ohm", "perimeter", "map_scale", "binary", "solution", "wave", "sales"]
+
+
 class SessionOutline(BaseModel):
     lesson_kind: Optional[LessonKind] = None
     session_id: str
     title: str
     learning_goal: str
     core_concept: str
-    lab_topics: List[Literal["ohm", "perimeter", "map_scale", "binary"]] = Field(default_factory=list)
+    lab_topics: List[LabTopic] = Field(default_factory=list)
     cognitive_hurdle: str = ""
     source_sections: List[str] = Field(default_factory=list)
     estimated_duration_min: int = 5
@@ -146,8 +149,26 @@ class BinaryLab(BaseModel, extra="forbid", strict=True):
     number: int = Field(ge=0, le=255)
 
 
+class SolutionLab(BaseModel, extra="forbid", strict=True):
+    kind: Literal["solution"]
+    mass: int = Field(ge=50, le=500, multiple_of=10)
+    percent: int = Field(ge=1, le=50)
+
+
+class WaveLab(BaseModel, extra="forbid", strict=True):
+    kind: Literal["wave"]
+    frequency: int = Field(ge=1, le=20)
+    wavelength: int = Field(ge=1, le=10)
+
+
+class SalesLab(BaseModel, extra="forbid", strict=True):
+    kind: Literal["sales"]
+    price: int = Field(ge=1, le=50)
+    quantity: int = Field(ge=1, le=20)
+
+
 class WidgetSpec(BaseModel):
-    lab: Optional[PerimeterLab | OhmLab | MapLab | BinaryLab] = None
+    lab: Optional[PerimeterLab | OhmLab | MapLab | BinaryLab | SolutionLab | WaveLab | SalesLab] = None
     kind: Literal["explorable", "threejs", "html", "mermaid"]
     title: str = ""
     task: str = Field("", description="What the widget should show (used for generation)")
