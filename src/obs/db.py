@@ -96,6 +96,9 @@ class DB:
         self._conn.executescript(SCHEMA)
         for stmt in (
             "ALTER TABLE lab_rounds ADD COLUMN binding TEXT",
+            "ALTER TABLE lab_rounds ADD COLUMN issued_at REAL",
+            "ALTER TABLE lab_rounds ADD COLUMN answered_at REAL",
+            "ALTER TABLE lab_rounds ADD COLUMN bridge TEXT",
             "ALTER TABLE learning_attempts ADD COLUMN revision_id TEXT",      # INV-508
             "ALTER TABLE learner_events_v2 ADD COLUMN response_id TEXT",      # INV-507
             "ALTER TABLE learner_events_v2 ADD COLUMN assisted INTEGER DEFAULT 0",
@@ -307,7 +310,7 @@ class DB:
         scope = "AND learner_id=?" if learner is not None else ""
         args = (course, plan["cutoff"], course, plan["revision"] + 1)
         return self._rows(
-            "SELECT learner_id,kind,inverse,correct,id FROM lab_rounds WHERE course_id=? AND id>? "
+            "SELECT learner_id,kind,inverse,correct,id,issued_at,answered_at,binding,bridge FROM lab_rounds WHERE course_id=? AND id>? "
             "AND id<=COALESCE((SELECT cutoff FROM lab_plans WHERE course_id=? AND revision=?), "
             "9223372036854775807) AND correct IS NOT NULL " + scope + " ORDER BY id",
             args + ((learner,) if learner is not None else ()))
@@ -327,9 +330,15 @@ class DB:
             "WHERE learner_id=? AND course_id=? AND response IS NOT NULL GROUP BY kind,inverse,binding) totals "
             "ON r.id=totals.latest ORDER BY r.id DESC", (learner, course))
 
-    def open_lab(self, learner, course, kind, inverse, config, binding=None):
-        self._exec("INSERT OR IGNORE INTO lab_rounds(learner_id,course_id,kind,inverse,config,binding) "
-                   "VALUES(?,?,?,?,?,?)", (learner, course, kind, inverse, json.dumps(config), binding))
+    def lab_timeline(self, learner, course):
+        return self._rows(
+            "SELECT id,kind,inverse,correct,binding,issued_at,answered_at,bridge FROM lab_rounds "
+            "WHERE learner_id=? AND course_id=? ORDER BY id", (learner, course))
+
+    def open_lab(self, learner, course, kind, inverse, config, binding=None, bridge=None):
+        self._exec("INSERT OR IGNORE INTO lab_rounds(learner_id,course_id,kind,inverse,config,binding,issued_at,bridge) "
+                   "VALUES(?,?,?,?,?,?,?,?)", (learner, course, kind, inverse, json.dumps(config), binding,
+                                               time.time(), json.dumps(bridge) if bridge else None))
         return self.lab_rounds(learner, course, kind, inverse)[0]
 
     def lab_round(self, learner, round_id):
@@ -337,8 +346,9 @@ class DB:
         return rows[0] if rows else None
 
     def finish_lab(self, learner, round_id, response, correct):
-        self._exec("UPDATE lab_rounds SET response=?, correct=? WHERE learner_id=? AND id=? AND response IS NULL",
-                   (response, correct, learner, round_id))
+        self._exec("UPDATE lab_rounds SET response=?, correct=?, answered_at=? "
+                   "WHERE learner_id=? AND id=? AND response IS NULL",
+                   (response, correct, time.time(), learner, round_id))
         return self.lab_round(learner, round_id)
 
     def transfer_history(self, learner, course):

@@ -29,7 +29,7 @@ from src.content.feynman import FeynmanSession, MAX_ROUNDS, feynman_summary, fey
 from src.content.pipeline import ContentPipeline
 from src.protocol.session import CourseStructure
 from src.content.store import CourseStore
-from src.content import lab_plan, lab_quiz, recall, study, transfer
+from src.content import lab_learning, lab_plan, lab_quiz, recall, study, transfer
 from src.llm.client import make_client
 from src.llm.usage import GLOBAL_LEDGER
 from src.obs.db import get_db
@@ -308,6 +308,7 @@ async def course_recall(course_id: str, request: Request, response: Response):
 
 
 class LabStart(BaseModel):
+    source_id: Optional[int] = Field(default=None, gt=0)
     kind: str
     inverse: bool = False
 
@@ -321,9 +322,21 @@ async def lab_history(course_id: str, request: Request, response: Response):
     learner = _learner_id(request, response)
     db = get_db(OUTPUT_ROOT)
     rows = db.lab_rounds(learner, course_id)
-    return {"plan": lab_plan.student(db, course_id, learner), "items": [dict(id=row["id"], kind=row["kind"], inverse=bool(row["inverse"]),
+    course = store.get_course(course_id)
+    if not course:
+        raise HTTPException(404, "课程不存在")
+    paths = await asyncio.to_thread(lab_learning.pathways, db, course, store, learner)
+    return {**paths, "plan": lab_plan.student(db, course_id, learner), "items": [dict(id=row["id"], kind=row["kind"], inverse=bool(row["inverse"]),
                            correct=None if row["response"] is None else bool(row["correct"]))
                       for row in rows]}
+
+
+@app.get("/api/v1/courses/{course_id}/lab-plan/draft")
+async def draft_labs(course_id: str):
+    course = store.get_course(course_id)
+    if not course:
+        raise HTTPException(404, "课程不存在")
+    return await asyncio.to_thread(lab_learning.draft, course, store)
 
 
 @app.put("/api/v1/courses/{course_id}/lab-plan")
@@ -365,7 +378,15 @@ async def start_lab(course_id: str, body: LabStart, request: Request, response: 
     last = db.lab_rounds(learner, course_id, body.kind, body.inverse)
     config = lab_quiz.sample(body.kind, json.loads(last[0]["config"]) if last else None)
     binding = (await asyncio.to_thread(lab_quiz.bindings, course, store)).get(body.kind)
-    return lab_quiz.view(db.open_lab(learner, course_id, body.kind, body.inverse, config, binding))
+    bridge = None
+    if body.source_id is not None:
+        paths = await asyncio.to_thread(lab_learning.pathways, db, course, store, learner)
+        bridge = next((b for b in paths["bridges"] if body.inverse and b["source_id"] == body.source_id
+                       and b["kind"] == body.kind), None)
+        if not bridge:
+            raise HTTPException(409, "跨章任务已变化，请重新打开实验列表")
+    row = db.open_lab(learner, course_id, body.kind, body.inverse, config, binding, bridge)
+    return lab_quiz.view(row)
 
 
 @app.post("/api/v1/labs/{round_id}/answer")

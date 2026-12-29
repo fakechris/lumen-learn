@@ -79,6 +79,8 @@ export function mountLabs(panel, course, onAnswer) {
   const title = summary.dataset.title ||= summary.textContent;
   summary.textContent = title;
   const planBox = element(body,"section");
+  const pathways = element(body,"section");
+  pathways.className = "lab-paths";
   const toolbar = element(body,"div");
   toolbar.className = "lab-toolbar";
   const topic = element(toolbar,"select"), mode = element(toolbar,"select");
@@ -92,18 +94,24 @@ export function mountLabs(panel, course, onAnswer) {
   const message = element(body,"p","先独立作答，再调整参数验证。只计首次提交，关联小节的实验会计入掌握度。");
   message.setAttribute("role","status");
   const stage = element(body,"div"), history = element(body,"details");
+  history.className = "lab-history";
   let revision = 0;
   function show(item) {
     stage.replaceChildren();
     topic.value=item.kind;
     mode.value=item.inverse?"1":"0";
     element(stage,"small",item.concept ? "出题时关联知识点 · " + item.concept : "独立实验 · 不计入小节掌握度");
+    if (item.bridge) {
+      element(stage, "p", "跨章迁移 · " + item.bridge.origin + " → " + item.bridge.destination +
+        " · 来源题 #" + item.bridge.source_id);
+    }
     element(stage,"strong",item.question);
     if (item.html) {
       start.disabled = false;
       start.textContent = "换参数再练";
       element(stage,"p", (item.correct ? "答对了" : "再核对一次") + " · 你的答案 " + item.response);
       element(stage,"p",item.explanation);
+      if (item.connection) element(stage, "p", item.connection);
       element(stage,"small","拖动滑块改变条件，点「复位」回到原题。");
       stage.append(createWidgetFrame({html:item.html,title:topics[item.kind][0],height:360}));
       return;
@@ -141,14 +149,46 @@ export function mountLabs(panel, course, onAnswer) {
       if (step.instruction) element(row, "small", step.instruction);
     }
   }
+  function showPaths(reviews, bridges) {
+    pathways.replaceChildren();
+    if (bridges.length) {
+      element(pathways, "strong", "跨章迁移 · 换一个情境反求参数");
+      for (const b of bridges) {
+        const line = element(pathways, "div");
+        element(line, "small", b.origin + " · " + topics[b.source][0] + " → " + b.destination);
+        button(line, "挑战" + topics[b.kind][0], async () => {
+          await send(url, {kind:b.kind, inverse:true, source_id:b.source_id});
+          if (panel.course === course) stage.scrollIntoView({block:"nearest"});
+        });
+      }
+    }
+    if (!reviews.length) return;
+    const ready = reviews.filter(r => r.ready).length;
+    if (ready) summary.textContent += " · 到期 " + ready + " 项";
+    const box = element(pathways, "details");
+    box.open = ready > 0;
+    element(box, "summary", "间隔复习 · 到期 " + ready + " 项");
+    element(box, "small", "答对后按 1、3、7、14、30 天复习。提前练习会重新计时，答错后从头开始。到期后新出的题才算间隔复习。");
+    for (const r of reviews) {
+      const line = element(box,"div");
+      const name = topics[r.kind][0] + (r.inverse ? " · 反求" : " · 读图");
+      const next = r.restart ? "请先纠错，答对后重新计时" : r.due ? r.days + " 天档 · " + new Date(r.due*1000).toLocaleString() : "已完成全部间隔";
+      element(line,"p", name + " · " + next + (r.tested ? " · 间隔答对 " + r.hits + "/" + r.tested : ""));
+      if (r.ready || r.restart) button(line, r.pending ? "继续未提交的题" : r.restart ? "重新练习" : "开始间隔复习", async () => {
+        await send(url,{kind:r.kind,inverse:r.inverse});
+        if (panel.course === course) stage.scrollIntoView({block:"nearest"});
+      });
+    }
+  }
   async function recent() {
     const current=++revision;
     try {
       const res=await fetch(url);
       if (!res.ok) throw new Error("记录加载失败");
-      const {items,plan}=await res.json();
+      const {items,plan,reviews=[],bridges=[]}=await res.json();
       if (panel.course!==course || current!==revision) return;
       showPlan(plan);
+      showPaths(reviews, bridges);
       history.replaceChildren();
       if (!items.length) return;
       element(history,"summary","最近的实验 · "+items.length+" 题");

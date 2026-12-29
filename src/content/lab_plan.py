@@ -3,6 +3,7 @@ from collections import defaultdict
 
 from pydantic import BaseModel, Field, model_validator
 
+from src.content.lab_learning import outcomes
 from src.protocol.session import LabTopic
 
 
@@ -42,7 +43,9 @@ def student(db, course, learner):
 def report(db, course, plan):
     # Compare like with like. Exclude learners with just one answer from BOTH paired rates.
     groups = defaultdict(lambda: defaultdict(list))
+    records = defaultdict(list)
     for row in db.lab_observations(course, plan):
+        records[key(row)].append(row)
         group = groups[key(row)][row["learner_id"]]
         if len(group) < 2:
             group.append(bool(row["correct"]))
@@ -54,4 +57,5 @@ def report(db, course, plan):
                           initial=sum(a for a, _ in pairs), retest=sum(b for _, b in pairs),
                           recovered=sum(not a and b for a, b in pairs),
                           regressed=sum(a and not b for a, b in pairs)))
-    return dict(revision=plan["revision"], steps=steps)
+    return dict(revision=plan["revision"], steps=steps,
+                outcomes=[outcomes(records[key(step)]) for step in plan["steps"]])
