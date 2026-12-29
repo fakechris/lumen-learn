@@ -475,7 +475,7 @@ svg.concept-map path.lit { stroke: #c0392b !important; }
 #labs summary { cursor:pointer; font-weight:600; }
 #labs details, #labs p, #labs small { display:block; margin:12px 0; line-height:1.5; }
 #labs small, #labs [role=status] { font-size:.86rem; color:#50697a; }
-#labs > div > div:first-child, #labs form { display:flex; flex-wrap:wrap; gap:8px; margin-top:14px; }
+#labs .lab-toolbar, #labs form { display:flex; flex-wrap:wrap; gap:8px; margin-top:14px; }
 #labs select, #labs input { padding:8px; border:1px solid #b9cec9; border-radius:9px; min-width:0; }
 #labs form input { flex:1; }
 #labs details button { margin:6px 6px 0 0; }
@@ -485,3 +485,12 @@ svg.concept-map path.lit { stroke: #c0392b !important; }
 #labs svg text { text-anchor:middle; font:600 16px system-ui; fill:#596c76; }
 #labs svg text[role] { cursor:pointer; fill:#10487a; font-size:18px; }
 #labs svg text.active { fill:#9a4208; text-decoration:underline; }
+#labEditor { border:1px solid #cbd5e1; padding:14px 18px; border-radius:16px; color:#174060; background:#f6faff; }
+#labEditor summary { cursor:pointer; font-weight:600; }
+#labEditor p, #labs section { font-size:.9rem; line-height:1.55; overflow-wrap:anywhere; }
+#labEditor section, #labEditor > div > div + div { border-top:1px solid #d7e1ec; padding:12px 0; margin-top:10px; }
+#labEditor button, #labs section button { margin:4px 5px 4px 0; white-space:normal; height:auto; max-width:100%; }
+#labEditor input, #labEditor select { padding:8px; border-radius:8px; border:1px solid #b6c9da; max-width:100%; margin:6px 6px 6px 0; }
+#labEditor section input { display:block; width:100%; box-sizing:border-box; }
+#labEditor input[type=number] { width:6em; }
+#labs section:not(:empty) { background:#eff8f5; border-radius:12px; padding:12px; margin-top:10px; }

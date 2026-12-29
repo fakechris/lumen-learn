@@ -1,7 +1,7 @@
 import { button, element } from "./elements.js";
 import { createWidgetFrame } from "./widgets.js";
 
-const topics = {
+export const topics = {
   ohm: ["欧姆定律", "电源电压，单位为伏特", "电阻，单位为欧姆", "串联电路中的电流，单位为安培"],
   perimeter: ["矩形面积", "四条边的长度之和", "较长的一边", "较短的一边"],
   map_scale: ["地图比例尺", "图上的线段长度", "图上与实地距离的比，使用相同单位", "两地的实际距离"],
@@ -75,7 +75,12 @@ export function mountLabs(panel, course, onAnswer) {
   panel.open = false;
   const body = panel.querySelector("div");
   body.replaceChildren();
+  const summary = panel.querySelector("summary");
+  const title = summary.dataset.title ||= summary.textContent;
+  summary.textContent = title;
+  const planBox = element(body,"section");
   const toolbar = element(body,"div");
+  toolbar.className = "lab-toolbar";
   const topic = element(toolbar,"select"), mode = element(toolbar,"select");
   topic.setAttribute("aria-label","实验主题");
   mode.setAttribute("aria-label","实验方向");
@@ -116,13 +121,34 @@ export function mountLabs(panel, course, onAnswer) {
     };
   }
   topic.onchange=mode.onchange=()=>{stage.replaceChildren();start.disabled=false;start.textContent="出题";};
+  function showPlan(plan) {
+    planBox.replaceChildren();
+    summary.textContent = title;
+    if (!plan?.steps.length) return;
+    const done = plan.steps.filter(s => s.count >= 2).length;
+    summary.textContent = title + " · 教师任务已复测 " + done + "/" + plan.steps.length;
+    element(planBox, "strong", `教师任务 · 第 ${plan.revision} 版 · 已复测 ${done}/${plan.steps.length}`);
+    element(planBox, "small", "按顺序练习，每项换参数做两次。只统计本版发布后新出的题，发布前的未完成题可先做完。");
+    for (const [i, step] of plan.steps.entries()) {
+      const row = element(planBox, "div");
+      const state = !step.count ? "开始" : step.count === 1 ? "换参数复测" : "再练";
+      const name = topics[step.kind][0] + (step.inverse ? " · 反求" : " · 读图");
+      button(row, (i+1) + ". " + name + " · " + state, async () => {
+        await send(url, {kind:step.kind, inverse:step.inverse});
+        if (panel.course === course) stage.scrollIntoView({block:"nearest"});
+      });
+      if (step.count) element(row, "span", ` 共 ${step.count} 次 · 最近答${step.latest ? "对" : "错"}`);
+      if (step.instruction) element(row, "small", step.instruction);
+    }
+  }
   async function recent() {
     const current=++revision;
     try {
       const res=await fetch(url);
       if (!res.ok) throw new Error("记录加载失败");
-      const {items}=await res.json();
+      const {items,plan}=await res.json();
       if (panel.course!==course || current!==revision) return;
+      showPlan(plan);
       history.replaceChildren();
       if (!items.length) return;
       element(history,"summary","最近的实验 · "+items.length+" 题");
@@ -160,7 +186,9 @@ export function mountLabs(panel, course, onAnswer) {
     else send("/api/v1/labs/" + item.id);
     panel.scrollIntoView({block:"start"});
   };
+  panel.refresh = recent;
   panel.ontoggle=()=>{if(panel.open) recent();};
+  void recent();
 }
 
 export function showLabProgress(host, labs, panel) {

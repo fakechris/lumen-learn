@@ -58,9 +58,13 @@ CREATE TABLE IF NOT EXISTS learner_events_v2 (
   kind TEXT, correct INTEGER, quality REAL, detail TEXT, attempt_id TEXT,
   response_id TEXT, assisted INTEGER DEFAULT 0, exercise_id TEXT, review TEXT);
 CREATE INDEX IF NOT EXISTS learner_events_v2_session ON learner_events_v2(learner_id, course_id, session_id, id);
+CREATE TABLE IF NOT EXISTS lab_plans (
+  course_id TEXT NOT NULL, revision INTEGER NOT NULL, cutoff INTEGER NOT NULL,
+  steps TEXT NOT NULL, PRIMARY KEY(course_id,revision));
 CREATE TABLE IF NOT EXISTS lab_rounds (
   id INTEGER PRIMARY KEY AUTOINCREMENT, learner_id TEXT NOT NULL, course_id TEXT NOT NULL,
   kind TEXT NOT NULL, inverse INTEGER NOT NULL, config TEXT NOT NULL, response TEXT, correct INTEGER);
+CREATE INDEX IF NOT EXISTS lab_by_course ON lab_rounds(course_id,id);
 CREATE INDEX IF NOT EXISTS lab_history ON lab_rounds(learner_id,course_id,id);
 CREATE UNIQUE INDEX IF NOT EXISTS lab_pending ON lab_rounds(learner_id,course_id,kind,inverse)
   WHERE response IS NULL;
@@ -276,6 +280,37 @@ class DB:
                 quality, (detail or "")[:300], attempt_id, response_id, int(assisted), exercise_id, review))
             self._conn.commit()
             return int(cur.lastrowid), bool(cur.rowcount)
+
+    def publish_lab_plan(self, course, revision, steps):
+        # Save the last issued round atomically. A pending old question stays in its own cohort.
+        with self._lock, self._conn:
+            cur = self._conn.execute(
+                "INSERT INTO lab_plans(course_id,revision,cutoff,steps) "
+                "SELECT ?,?,COALESCE((SELECT MAX(id) FROM lab_rounds),0),? "
+                "WHERE (SELECT COALESCE(MAX(revision),0) FROM lab_plans WHERE course_id=?)=?",
+                (course, revision + 1, json.dumps(steps, ensure_ascii=False), course, revision))
+            return bool(cur.rowcount)
+
+    def lab_plan(self, course, revision=None):
+        rows = self._rows("SELECT revision,cutoff,steps FROM lab_plans WHERE course_id=? "
+                          "AND (? IS NULL OR revision=?) ORDER BY revision DESC LIMIT 1",
+                          (course, revision, revision))
+        if not rows:
+            return {"revision": 0, "cutoff": 0, "steps": []}
+        plan = rows[0]
+        plan["steps"] = json.loads(plan["steps"])
+        return plan
+
+    def lab_observations(self, course, plan, learner=None):
+        if not plan["steps"]:
+            return []
+        scope = "AND learner_id=?" if learner is not None else ""
+        args = (course, plan["cutoff"], course, plan["revision"] + 1)
+        return self._rows(
+            "SELECT learner_id,kind,inverse,correct,id FROM lab_rounds WHERE course_id=? AND id>? "
+            "AND id<=COALESCE((SELECT cutoff FROM lab_plans WHERE course_id=? AND revision=?), "
+            "9223372036854775807) AND correct IS NOT NULL " + scope + " ORDER BY id",
+            args + ((learner,) if learner is not None else ()))
 
     def lab_rounds(self, learner, course, kind=None, inverse=False):
         scope = " AND kind=? AND inverse=?" if kind else ""

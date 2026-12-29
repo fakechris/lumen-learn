@@ -5,6 +5,7 @@
  * audio clock, and sends acks / answers / interjections back.
  */
 import { installVoice } from "./voice.js";
+import { mountLabEditor } from "./lab-plan.js";
 import { mountLabs } from "./lab-quiz.js";
 import { showExam } from "./exam.js";
 import { mountSprint } from "./sprint.js";
@@ -94,6 +95,7 @@ class App {
 
   async boot() {
     const caps = await (await fetch("/api/v1/capabilities")).json();
+    this.canEditLabs = caps.student_only === false;
     if (caps.student_only) {
       $("openSettings").hidden = true;
       $("openGenerate").hidden = true;
@@ -173,6 +175,7 @@ class App {
     if (this.course !== c) return;
     if (refreshOnly && !$("courseHome").classList.contains("open")) return;
     mountLabs($("labs"), c, () => this.openHome(true));
+    if (this.canEditLabs) mountLabEditor($("labEditor"), c, () => $("labs").refresh());
     showExam(this, c);
     mountSprint($("sprint"), this, c);
     showStudy($("study"), this, c);
