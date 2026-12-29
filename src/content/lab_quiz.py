@@ -74,8 +74,67 @@ def view(row):
     labels, question, answer, explanation = task(config, row["inverse"])
     result = dict(id=row["id"], kind=config["kind"], inverse=bool(row["inverse"]),
                   labels=labels, question=question)
+    if row.get("binding"):
+        result["concept"] = json.loads(row["binding"])["concept"]
     if row["response"] is not None:
         widget = WidgetSpec(kind="explorable", lab=config)
         result.update(response=row["response"], correct=bool(row["correct"]), answer=str(answer),
                       explanation=explanation, html=render_lab(widget))
     return result
+
+
+def bindings(course, store):
+    """A topic must identify one concept. Explicit assignments override inferred widgets."""
+    explicit, inferred = {}, {}
+    for lesson in course.all_sessions():
+        binding = json.dumps(dict(sid=lesson.session_id, concept=lesson.core_concept), ensure_ascii=False)
+        for topic in lesson.lab_topics:
+            explicit.setdefault(topic, set()).add(binding)
+        try:
+            script = store.get_script(course.course_id, lesson.session_id)
+        except (OSError, ValueError):
+            # A broken script may hide a second match. Only trust explicit assignments.
+            inferred = None
+            continue
+        if script and inferred is not None:
+            for entry in [*script.steps, *script.exercises]:
+                if entry.widget and entry.widget.lab:
+                    inferred.setdefault(entry.widget.lab.kind, set()).add(binding)
+    candidates = {**(inferred or {}), **explicit}
+    return {topic: next(iter(values)) for topic, values in candidates.items() if len(values) == 1}
+
+
+def credit(db, store, row):
+    """Retryable projection of the immutable first answer, never a client-supplied score."""
+    if not row["binding"]:
+        return
+    course = store.get_course(row["course_id"])
+    if not course or bindings(course, store).get(row["kind"]) != row["binding"]:
+        return
+    from src.content.mastery import record
+    sid = json.loads(row["binding"])["sid"]
+    record(db, row["course_id"], sid, "interactive", bool(row["correct"]),
+           learner_id=row["learner_id"], response_id=f"lab:{row['id']}",
+           detail=f"lab {row['kind']} {'inverse' if row['inverse'] else 'forward'} #{row['id']}")
+
+
+def progress(db, learner, course, store):
+    rows = db.lab_results(learner, course.course_id)
+    current = bindings(course, store) if any(r["binding"] for r in rows) else {}
+    result = {}
+    for row in rows:
+        if row["binding"] and row["binding"] != current.get(row["kind"]):
+            continue
+        target = json.loads(row["binding"]) if row["binding"] else {}
+        # Pre-link practice still counts toward totals, never toward lesson credit.
+        # Rows are newest first. Only the latest answer determines correction status.
+        key = row["kind"], row["inverse"]
+        item = result.setdefault(key, dict(
+            id=row["id"], kind=row["kind"], inverse=bool(row["inverse"]),
+            sid=target.get("sid"), concept=target.get("concept"),
+            correct=bool(row["correct"]), attempts=0, hits=0, mistake=None))
+        item["attempts"] += row["attempts"]
+        item["hits"] += row["hits"]
+        if row["mistake"] and row["mistake"] > (item["mistake"] or 0):
+            item["mistake"] = row["mistake"]
+    return list(result.values())

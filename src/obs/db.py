@@ -91,6 +91,7 @@ class DB:
         self._legacy_to_local()
         self._conn.executescript(SCHEMA)
         for stmt in (
+            "ALTER TABLE lab_rounds ADD COLUMN binding TEXT",
             "ALTER TABLE learning_attempts ADD COLUMN revision_id TEXT",      # INV-508
             "ALTER TABLE learner_events_v2 ADD COLUMN response_id TEXT",      # INV-507
             "ALTER TABLE learner_events_v2 ADD COLUMN assisted INTEGER DEFAULT 0",
@@ -282,9 +283,18 @@ class DB:
         return self._rows("SELECT * FROM lab_rounds WHERE learner_id=? AND course_id=?" + scope +
                           " ORDER BY id DESC LIMIT 8", args)
 
-    def open_lab(self, learner, course, kind, inverse, config):
-        self._exec("INSERT OR IGNORE INTO lab_rounds(learner_id,course_id,kind,inverse,config) VALUES(?,?,?,?,?)",
-                   (learner, course, kind, inverse, json.dumps(config)))
+    def lab_results(self, learner, course):
+        # Keep unresolved topics even after their rounds leave the recent list.
+        return self._rows(
+            "SELECT r.*, totals.attempts, totals.hits, totals.mistake FROM lab_rounds r JOIN "
+            "(SELECT MAX(id) latest, COUNT(*) attempts, SUM(correct) hits, "
+            "MAX(CASE WHEN correct=0 THEN id END) mistake FROM lab_rounds "
+            "WHERE learner_id=? AND course_id=? AND response IS NOT NULL GROUP BY kind,inverse,binding) totals "
+            "ON r.id=totals.latest ORDER BY r.id DESC", (learner, course))
+
+    def open_lab(self, learner, course, kind, inverse, config, binding=None):
+        self._exec("INSERT OR IGNORE INTO lab_rounds(learner_id,course_id,kind,inverse,config,binding) "
+                   "VALUES(?,?,?,?,?,?)", (learner, course, kind, inverse, json.dumps(config), binding))
         return self.lab_rounds(learner, course, kind, inverse)[0]
 
     def lab_round(self, learner, round_id):

@@ -6,6 +6,7 @@ from src.content.adaptive import prereq_sessions
 from src.content.concept_map import load_map
 from src.content.recall import REVIEW_KINDS, item_version, queue
 from src.content.study import study_path
+from src.content.lab_quiz import progress
 from src.content.transfer import opportunities
 
 
@@ -54,7 +55,8 @@ def select_tasks(tasks, budget):
 def sprint(course, store, db, learner, minutes, frequencies, can_generate=False):
     cid = course.course_id
     transfers = opportunities(db, store, course, learner)
-    rows = {r["sid"]: r for r in study_path(course, db.exercise_events(cid, learner), store, transfers)}
+    labs = progress(db, learner, course, store)
+    rows = {r["sid"]: r for r in study_path(course, db.exercise_events(cid, learner), store, transfers, labs)}
     due_transfers = {}
     for t in transfers:
         if t["status"] != "ready":
@@ -79,7 +81,7 @@ def sprint(course, store, db, learner, minutes, frequencies, can_generate=False)
         needs = [p for p in prereq_sessions(course, cmap, sid) if p not in ready]
         due = sum(c["ready"] for c in cards[sid])
         freq = frequencies.get(sid, 0)
-        weight = (1 if sid in ready else 3) + 5 * min(row["gaps"] + row["transfer_gaps"], 3) + min(due, 3) + min(freq, 6)
+        weight = (1 if sid in ready else 3) + 5 * min(row["gaps"] + row["transfer_gaps"] + row["lab_gaps"], 3) + min(due, 3) + min(freq, 6)
         reasons = [row["reason"]]
         if due:
             reasons.append(f"{due} 道到期")

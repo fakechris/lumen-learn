@@ -152,21 +152,27 @@ class App {
     return "todo";
   }
 
-  async openHome() {
+  async openHome(refreshOnly = false) {
     const c = this.course;
     if (!c) return;
     $("homeKicker").textContent = `${c.chapters.length} 讲 · ${this.sessions.length} 节 · ${c.generation_mode}`;
     $("homeTitle").textContent = c.title;
     $("homeOverview").textContent = c.overview || "";
     // four-axis mastery from the server (evidence: 提问回答 / 练习 / 讲给我听)
+    const stamp = this.homeStamp = Symbol();
     this.mastery = {};
     try {
       const m = await (await fetch(`/api/v1/courses/${c.course_id}/mastery`)).json();
+      if (this.course !== c || stamp !== this.homeStamp) return;
       (m.mastery || []).forEach((r) => { this.mastery[r.session_id] = r; });
       $("homeMastery").innerHTML = m.course ? `<span class="k">掌握度</span>${masteryBars(m.course, true)}<span class="n">综合 ${Math.round(m.composite)}</span>` : "";
-    } catch (e) { $("homeMastery").innerHTML = ""; }
+    } catch (e) {
+      if (this.course !== c || stamp !== this.homeStamp) return;
+      $("homeMastery").innerHTML = "";
+    }
     if (this.course !== c) return;
-    mountLabs($("labs"), c);
+    if (refreshOnly && !$("courseHome").classList.contains("open")) return;
+    mountLabs($("labs"), c, () => this.openHome(true));
     showExam(this, c);
     mountSprint($("sprint"), this, c);
     showStudy($("study"), this, c);
