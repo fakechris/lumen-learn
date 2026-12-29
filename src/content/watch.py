@@ -51,13 +51,8 @@ class Unit(BaseModel, allow_inf_nan=False):
     sid: str
     start: float = Field(ge=0)
     follow: bool = True
-    lead: str
-    explanation: str
-    board: str
-    challenge: str
-    check: str
+    page: int = Field(default=1, ge=1)
     reading: list[Reading] = Field(default_factory=list)
-    lab: Literal["gradient", "counts", "attention", "memory"] | None = None
 
 
 class Source(BaseModel):

@@ -1,10 +1,10 @@
 {
   "manifest_version": 3,
   "name": "Lumen Learn · 原课同步",
-  "version": "1.0.0",
-  "description": "将本机对照课堂与同一视频的 YouTube 原课标签页同步。",
+  "version": "1.1.0",
+  "description": "将本机白板与同一视频的 YouTube 原课标签页同步。",
   "permissions": ["scripting"],
   "host_permissions": ["https://www.youtube.com/*"],
   "background": {"service_worker":"worker.js"},
-  "content_scripts": [{"matches":["http://127.0.0.1/watch.html*"], "js":["connect.js"]}]
+  "content_scripts": [{"matches":["http://127.0.0.1/*"], "js":["connect.js"]}]
 }

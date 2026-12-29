@@ -1,3 +1,4 @@
+import { SourceRail } from "./watch.js";
 /**
  * Socratic Whiteboard client controller.
  *
@@ -103,10 +104,19 @@ class App {
     await this.ws.connect();
     $("capsPill").textContent = caps.llm.configured ? `LLM ${caps.llm.model} · TTS ${caps.tts.engine}` : `无 LLM · TTS ${caps.tts.engine}`;
     $("capsPill").classList.toggle("warn", !caps.llm.configured);
+    this.rail = new SourceRail(this);
+    $("toggleSource").onclick = () => this.showSource($("sourceRail").hidden);
+    $("hideSource").onclick = () => this.showSource(false);
+    for (const tab of document.querySelectorAll("#sourceRail [data-panel]")) {
+      tab.onclick = () => this.showSource(true, tab.dataset.panel);
+    }
     await this.refreshCourses();
     const requested = new URLSearchParams(location.search).get("course");
     const first = this.courses.find(c => c.course_id === requested) || this.courses[0];
-    if (first) await this.loadCourse(first.course_id);
+    if (first) {
+      const lesson = new URLSearchParams(location.search).get("lesson");
+      await this.loadCourse(first.course_id, { lesson: first.course_id === requested ? lesson : null });
+    }
   }
 
   async refreshCourses() {
@@ -122,12 +132,39 @@ class App {
     }
   }
 
-  async loadCourse(courseId, { home = true } = {}) {
+  showSource(open, panel = this.sourcePanel || "media") {
+    this.sourcePanel = panel;
+    $("sourceRail").hidden = !open;
+    $("toggleSource").setAttribute("aria-expanded", String(open));
+    for (const tab of document.querySelectorAll("#sourceRail [data-panel]")) {
+      const active = tab.dataset.panel === panel;
+      tab.setAttribute("aria-pressed", String(active));
+      $(tab.dataset.panel).hidden = !active;
+    }
+    if (!open) this.rail.pause();
+    else {
+      $("sourceRail").scrollTop = 0;
+      if (panel === "media" && this.rail.source?.format !== "paper") this.rail.highlight(true);
+    }
+  }
+
+  async loadCourse(courseId, { home = true, lesson = null } = {}) {
+    this.showSource(false);
+    $("toggleSource").hidden = true;
+    document.body.classList.remove("with-source");
     this.course = await (await fetch(`/api/v1/courses/${courseId}`)).json();
     $("courseSelect").value = courseId;
     this.sessions = this.course.chapters.flatMap((ch) => ch.sessions.map((s) => ({ ...s, chapter: ch.title, unit: ch.unit || "" })));
     this.renderSidebar();
-    if (home) this.openHome();
+    $("sourceError").textContent = "";
+    try {
+      await this.rail.load(this.course.has_video_class ? courseId : null);
+    } catch {
+      $("sourceError").textContent = "原课资料加载失败，可继续使用白板。";
+      this.toast($("sourceError").textContent, true);
+    }
+    if (lesson && this.sessions.some(s => s.session_id === lesson)) await this.startSession(lesson);
+    else if (home) this.openHome();
     else if (this.sessions.length) this.startSession(this.sessions[0].session_id);
   }
 
@@ -161,8 +198,22 @@ class App {
     if (!c) return;
     $("homeKicker").textContent = `${c.chapters.length} 讲 · ${this.sessions.length} 节 · ${c.generation_mode}`;
     $("homeTitle").textContent = c.title;
-    $("watchLink").hidden = !c.has_video_class;
-    $("watchLink").href = "/watch.html?course=" + encodeURIComponent(c.course_id);
+    if (!refreshOnly) {
+      this.rail.pause();
+      if (this.state === "teaching") this.togglePause();
+    }
+    const resume = $("continueLesson");
+    resume.hidden = !c.has_video_class || !this.sessions.length;
+    if (!resume.hidden) {
+      const last = localStorage.getItem("lesson/" + c.course_id);
+      const next = this.sessions.find(s => s.session_id === last && !this.progressOf(last).finished)
+        || this.sessions.find(s => !this.progressOf(s.session_id).finished) || this.sessions[0];
+      resume.textContent = (last ? "继续学习" : "开始学习") + "  ·  " + next.title + "  →";
+      resume.onclick = () => this.startSession(next.session_id);
+    }
+    const units = $("homeUnits");
+    if (c.has_video_class) $("homeMastery").after(units);
+    else $("papers").after(units);
     $("homeOverview").textContent = c.overview || "";
     // four-axis mastery from the server (evidence: 提问回答 / 练习 / 讲给我听)
     const stamp = this.homeStamp = Symbol();
@@ -187,6 +238,7 @@ class App {
     showPapers($("papers"), this, c);
     const box = $("homeUnits");
     box.innerHTML = "";
+    $("chapterLinks").replaceChildren();
     const groups = [];
     c.chapters.forEach((ch, ci) => {
       const unit = ch.unit || "";
@@ -201,6 +253,13 @@ class App {
       g.chapters.forEach((ch) => {
         const lec = document.createElement("div");
         lec.className = "home-lecture";
+        if (c.has_video_class) {
+          const link = document.createElement("button");
+          link.className = "pill btn";
+          link.textContent = (ch.index + 1) + " · " + ch.title + " (" + ch.sessions.length + ")";
+          link.onclick = () => lec.scrollIntoView({ block: "start" });
+          $("chapterLinks").append(link);
+        }
         lec.innerHTML = `<h3>讲次 ${ch.index + 1}：${escapeHtml(ch.title)}</h3><div class="d">${escapeHtml(ch.description || "")}</div>`;
         ch.sessions.forEach((s) => {
           const p = this.progressOf(s.session_id);
@@ -255,6 +314,8 @@ class App {
     // a fresh start asks the server whether it needs a prerequisite check first; the level itself is
     // decided server-side from evidence unless the learner picked one (档位 button)
     if (fromStep == null && !skipEntry) {
+      this.rail.pause();
+      if (this.state === "teaching") this.togglePause();
       const entry = await this.fetchEntry(sessionId);
       if (entry && entry.needs_diagnosis && entry.questions.length) { this.openEntry(sessionId, entry); return; }
     }
@@ -266,6 +327,17 @@ class App {
     this.pauseOnReady = paused;
     this.currentPlay = this.lastPlay = null;
     this.sessionId = sessionId;
+    const linked = this.rail.show(sessionId);
+    document.body.classList.toggle("with-source", linked);
+    $("toggleSource").hidden = !linked;
+    if (linked) {
+      const paper = this.rail.source.format === "paper";
+      document.querySelector('[data-panel="media"]').textContent = paper ? "原文" : "原课";
+      $("toggleSource").textContent = paper ? "论文" : "原课";
+      localStorage.setItem("lesson/" + this.course.course_id, sessionId);
+      $("sourceHeading").textContent = this.rail.source.title;
+    }
+    this.showSource(linked && !matchMedia("(max-width: 820px)").matches, "media");
     this.markProgress(sessionId, { started: true });
     $("courseHome").classList.remove("open");
     this.exercises.close();
@@ -635,7 +707,7 @@ class App {
       ].join("\n");
     });
     document.addEventListener("keydown", (e) => {
-      if (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA") return;
+      if (e.target.closest("#sourceRail") || e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA") return;
       if (e.code === "Space") { e.preventDefault(); this.togglePause(); }
       else if (e.code === "ArrowRight" && e.shiftKey) { e.preventDefault(); this.seekForward(5000); }
       else if (e.code === "ArrowRight") { e.preventDefault(); this.finishSpeech(); }
@@ -670,6 +742,7 @@ class App {
 
   togglePause() {
     if (this.state === "paused") {
+      this.rail.pause();
       this.clock.resume();
       this.ws.send({ type: "resume_session" });
       this.setState(this.currentStep ? "teaching" : "teaching");
@@ -756,6 +829,17 @@ class App {
   on_session_ready(m) {
     $("sessionTitle").textContent = m.title;
     this.board.newPage(m.title);
+    const title = $("whiteboardCanvas").querySelector(".wb-page-title");
+    if (title && !$("toggleSource").hidden) {
+      const link = document.createElement("button");
+      link.className = "chip";
+      const { start, page } = this.rail.unit;
+      const paper = this.rail.source.format === "paper";
+      link.textContent = paper ? "原文 · 第 " + page + " 页" :
+        "▷ 原课 " + Math.floor(start / 60) + ":" + String(Math.floor(start % 60)).padStart(2, "0");
+      link.onclick = () => { this.showSource(true, "media"); this.rail.seekLesson(); };
+      title.append(link);
+    }
     this.firstBoardPending = true;
     this.keypoints = m.keypoints || [];
     this.pendingKinds = new Set();
@@ -907,6 +991,7 @@ class App {
     row.appendChild(q);
     this.addBubble("tutor", `❓ ${m.question}`, { kind: m.prediction ? "预测" : "小测" });
     const finish = (payload, label) => {
+      this.rail.pause();
       row.querySelectorAll("button, input").forEach((b) => (b.disabled = true));
       this.addBubble("student", label);
       this.ws.send({ type: "question_answers", step_id: m.step_id, ...payload });
@@ -1004,6 +1089,7 @@ class App {
 
   beginInterject() {
     if (this.interject || this.state === "idle") return;
+    this.rail.pause();
     const offset = Math.round(this.clock.currentMs);
     // Suspend the main narration; the detour is a mini lesson that reuses the same action handlers.
     this.suspended = this.currentPlay

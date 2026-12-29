@@ -7,7 +7,7 @@ from fastapi.testclient import TestClient
 
 import server.app as server
 from src.content.store import CourseStore
-from src.content.watch import transcript
+from src.content.watch import Unit, transcript
 
 DOC = dict(paragraphs=[dict(id=1, speaker="A", sentences=[
     dict(id="line", text="change", words=[dict(text="a", start=1.25, end=2),
@@ -25,6 +25,14 @@ def test_pod_timing_translation_and_bad_cues():
             transcript(value)
 
 
+def test_source_units_only_describe_original_material():
+    reading = [{"title": "A", "text": "Excerpt"}]
+    unit = Unit(sid="sess_1", start=0, page=4, reading=reading, follow=False)
+    assert unit.page == 4 and not unit.follow and unit.reading[0].text == "Excerpt"
+    with pytest.raises(ValueError):
+        Unit(sid="sess_1", start=0, page=0)
+
+
 def test_watch_student_identity_and_course_scope(tmp_path, monkeypatch):
     folder = tmp_path / "course_demo"
     shutil.copytree(Path("examples/courses/course_demo"), folder)
@@ -40,7 +48,10 @@ def test_watch_student_identity_and_course_scope(tmp_path, monkeypatch):
     manifest = folder/"watch.json"
     manifest.write_text(json.dumps({"sources": [source]}))
     assert a.get(ROOT).json()["has_video_class"]
-    assert a.get(ROOT+"/watch").json()["sources"][0]["cues"][0]["translation"] == "变化"
+    # Old manifests remain readable without serving a second lesson or its answers.
+    served, = a.get(ROOT+"/watch").json()["sources"]
+    assert served["cues"][0]["translation"] == "变化"
+    assert served["units"] == [dict(sid="sess_1", start=1, follow=True, reading=[], page=1)]
     note = dict(sid="sess_1", position=1.5, note="private")
     assert a.put(ROOT+"/watch", json=note).is_success
     assert a.get(ROOT+"/watch").json()["notes"] == [note]

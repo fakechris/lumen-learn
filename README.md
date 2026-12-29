@@ -35,7 +35,7 @@ A tiny synthetic demo course ships here (`examples/courses/course_demo`) so the 
 
 ## Video study
 
-Add a `watch.json` file alongside `course_structure.json` to enable the course home link.
+Add a `watch.json` file alongside `course_structure.json` to link source material to native whiteboard lessons.
 The manifest contains a `sources` array validated by `src/content/watch.py`. Each unit's
 `sid` identifies an existing lesson and uses its normal exercises and grading.
 Use seconds for `start`. Set `follow` to false for supplemental units that revisit a clip.
@@ -43,11 +43,11 @@ A source's optional `track` names a sibling JSON file containing timed cues or a
 episode or transcript. Set `language` to the Pod translation key. For a paper, place
 `reading.pdf` beside the manifest and set `pdf` to true. Keep source materials outside this repo.
 
-Open `/watch.html?course=<course_id>`. Local audio, video and temporary Pod imports stay in
+Open `/?course=<course_id>` or `/?course=<course_id>&lesson=<sid>`. The board owns teaching, questions, labs and exercise progress. The collapsible source panel reads optional unit `reading` entries (title, text, optional inline image) and a one-based PDF `page`. Crossing a time anchor suggests a lesson without replacing an unanswered question. Local audio, video and temporary Pod imports stay in
 the browser. Position and notes use the server learner identity. For videos with embedding
 disabled, set `external_only` to true. Use the independent clock or optionally load
 `tools/video-companion` as an unpacked Chrome extension. The extension supports the classroom
-at `http://127.0.0.1:18777/watch.html`. Open one matching YouTube watch tab in the same
+at `http://127.0.0.1:18777/`. Open one matching YouTube watch tab in the same
 browser, then connect from the classroom to follow playback or seek by clicking a cue.
 
 ## Quick start

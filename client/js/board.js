@@ -235,6 +235,13 @@ export class Whiteboard {
    *  becomes the first on screen and the new one the second (one column of context kept). */
   _fitVisible(item) {
     const vp = this.viewport;
+    // Source lessons flow in one responsive column, independent of the packed coordinates.
+    if (document.body.classList.contains("with-source")) {
+      const card = item.el.getBoundingClientRect(), view = vp.getBoundingClientRect();
+      const delta = Math.min(card.top - view.top - 14, Math.max(0, card.bottom - view.bottom + 14));
+      if (delta) vp.scrollBy({ top: delta, behavior: "smooth" });
+      return;
+    }
     const dock = 170;
     let top = vp.scrollTop, left = vp.scrollLeft;
     if (item.y + item.h + dock > top + vp.clientHeight) top = item.y + item.h + dock - vp.clientHeight;

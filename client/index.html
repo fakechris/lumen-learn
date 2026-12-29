@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Socratic Whiteboard</title>
+  <title>Lumen Learn · 白板课堂</title>
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css">
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/lxgw-wenkai-lite-webfont@1.7.0/style.css">
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Patrick+Hand&display=swap">
@@ -37,6 +37,7 @@
     window.mermaid = mermaid;
   </script>
   <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/watch.css">
 </head>
 <body>
   <header class="top">
@@ -54,6 +55,7 @@
     </div>
     <button class="pill btn" id="speedBtn" title="语速（点击切换 1× / 1.25× / 1.5× / 2×）">语速 1×</button>
     <button class="pill btn level" id="levelBtn" title="讲解档位：按证据自动，也可以自己选">档位 · 自动</button>
+    <button class="pill btn" id="toggleSource" aria-controls="sourceRail" hidden>原课</button>
     <button class="pill btn" id="openHome" title="课程主页">☰ 课程</button>
     <span class="pill" id="capsPill" title="服务端能力">…</span>
     <button class="pill btn" id="openSettings" title="模型与语音设置（自带 Key，无需重启）">⚙ 设置</button>
@@ -66,6 +68,42 @@
       <div class="canvas" id="whiteboardCanvas"></div>
     </main>
     <aside class="keypoints" id="keypoints"></aside>
+
+    <aside id="sourceRail" hidden aria-label="随堂资料">
+      <nav aria-label="对照内容">
+        <button data-panel="media">原课</button>
+        <button data-panel="reading">教材</button>
+        <button data-panel="memo">笔记</button>
+        <button id="hideSource" aria-label="收起资料">×</button>
+      </nav>
+      <div id="sourceHeading"></div>
+      <button id="replay"></button>
+      <button id="jumpSource" hidden></button>
+      <section id="media">
+        <div id="screen"><div id="player"></div></div>
+        <div id="tools">
+        <button id="start">载入原视频</button><label class="file">本地视频<input type="file" id="file" accept="video/*,audio/*"></label>
+        <label id="podLabel" class="file">载入 Pod 转写<input type="file" id="pod" accept=".json"></label>
+        <a id="pdf" target="_blank" rel="noopener" hidden>本地 PDF ↗</a>
+        <a id="original" target="_blank" rel="noopener">原课 ↗</a>
+        <label id="sync"><input type="checkbox" id="follow" checked> 跟随字幕</label>
+        </div>
+        <div id="parallel"><button id="connect" hidden>连接原课标签页</button>
+        <button id="readAlong">▶ 时间轴跟读</button><button id="back">−10 秒</button>
+        <input id="scrub" type="range" min="0" step="0.1" aria-label="跟读时间"><span id="elapsed"></span></div>
+        <div id="notice" role="status"></div><small id="credit"></small>
+        <div id="timeline">
+        <div class="search"><input id="search" type="search" placeholder="搜索字幕或导读" aria-label="搜索字幕或导读"><button id="locate">定位当前句</button></div>
+        <div id="cues"></div>
+        </div>
+        <div id="paper"></div>
+      </section>
+      <article id="reading" hidden></article>
+      <section id="memo" hidden>
+        <textarea id="note" aria-label="本节笔记" maxlength="10000" placeholder="写下刚才推导的关键一步，或留一个问题…"></textarea>
+        <button id="save">保存笔记和位置</button> <small id="saved" role="status"></small>
+      </section>
+    </aside>
 
     <aside class="sidebar" id="sidebar">
       <div class="tabs">
@@ -198,7 +236,9 @@
       <div class="home-legend">
         <span><i class="st done"></i>已掌握</span><span><i class="st good"></i>熟练</span><span><i class="st tried"></i>已尝试</span><span><i class="st todo"></i>未开始</span>
       </div>
-      <a id="watchLink" hidden style="color:#0a685d;font-weight:650;padding:12px 0">▶ 视频对照课堂 · 原课、中文讲解与同步练习</a>
+      <button class="pill btn primary" id="continueLesson" hidden></button>
+      <nav id="chapterLinks" aria-label="跳转讲次"></nav>
+      <div id="sourceError" role="status"></div>
       <div class="home-mastery" id="homeMastery"></div>
       <section id="sprint" aria-label="限时复习"></section>
       <section id="study"></section>
