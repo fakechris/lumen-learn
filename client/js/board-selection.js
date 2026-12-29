@@ -45,7 +45,7 @@ export function installBoardSelection(canvas, selected, warn) {
       if (!(region[0] < region[2] && region[1] < region[3])) { warn("请圈选图中的区域"); return; }
       const label = board.type === "graph" ? board.title || "流程图" : board.caption || "示意图";
       clear();
-      selected({ ...base, page_id:"visual", region, start:0, quote:[...label].slice(0,480).join("") });
+      selected({ ...base, page_id:"visual", region, labels:diagramLabels(body, rect), start:0, quote:[...label].slice(0,480).join("") });
       return;
     }
     const match = readOval(body, rect, board.board_content || "");
@@ -104,4 +104,19 @@ export function mapExcerpt(raw, parts) {
     if (matches.length > 1) return null;
   }
   return matches[0] || null;
+}
+
+function diagramLabels(body, { x, y, w, h }) {
+  const labels = new Set();
+  for (const el of body.querySelectorAll("svg text, svg foreignObject .nodeLabel")) {
+    const box = el.getBoundingClientRect();
+    if (!box.width || !box.height || el.checkVisibility?.({ opacityProperty:true, visibilityProperty:true }) === false) continue;
+    const dx = (2 * (box.left - x) + box.width) / w - 1;
+    const dy = (2 * (box.top - y) + box.height) / h - 1;
+    if (dx * dx + dy * dy > 1) continue;
+    const label = el.textContent.trim().replace(/\s+/g, " ");
+    if (label && [...label].length <= 80) labels.add(label);
+    if (labels.size === 6) break;
+  }
+  return [...labels];
 }

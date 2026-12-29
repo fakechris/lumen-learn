@@ -60,7 +60,8 @@ class Entry:
 
 
 def decide_level(db, course_id: str, session_id: str, prereqs: Sequence[str], override: Optional[str] = None,
-                 diagnosis: Optional[Dict[str, float]] = None, learner_id: str = "") -> Entry:
+                 diagnosis: Optional[Dict[str, float]] = None, learner_id: str = "",
+                 transfer_misses: int = 0) -> Entry:
     """Evidence → level. An explicit override always wins.
 
     ``diagnosis`` = {"accuracy": cold-quiz accuracy 0..1, "n": items asked} from
@@ -80,6 +81,9 @@ def decide_level(db, course_id: str, session_id: str, prereqs: Sequence[str], ov
     evidence = {"prereq_mastery": prereq_avg, "self_comprehension": self_comp}
     if override in LEVELS:
         return Entry(override, "你选择的档位", list(prereqs), False, evidence)
+    if transfer_misses:
+        evidence["transfer_misses"] = transfer_misses
+        return Entry("novice", f"隔天新题还有 {transfer_misses} 道未答对，先补讲", list(prereqs), False, evidence)
     if diagnosis and diagnosis.get("n"):
         acc = float(diagnosis.get("accuracy", 0.0))
         n = int(diagnosis.get("n", 0))

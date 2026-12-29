@@ -29,7 +29,7 @@ from src.content.feynman import FeynmanSession, MAX_ROUNDS, feynman_summary, fey
 from src.content.pipeline import ContentPipeline
 from src.protocol.session import CourseStructure
 from src.content.store import CourseStore
-from src.content import recall, study
+from src.content import lab_quiz, recall, study, transfer
 from src.llm.client import make_client
 from src.llm.usage import GLOBAL_LEDGER
 from src.obs.db import get_db
@@ -307,6 +307,77 @@ async def course_recall(course_id: str, request: Request, response: Response):
     return recall.queue(get_db(OUTPUT_ROOT), store, course, _learner_id(request, response))
 
 
+class LabStart(BaseModel):
+    kind: str
+    inverse: bool = False
+
+
+class LabAnswer(BaseModel):
+    value: str = Field(min_length=1, max_length=32)
+
+
+@app.get("/api/v1/courses/{course_id}/labs")
+async def lab_history(course_id: str, request: Request, response: Response):
+    learner = _learner_id(request, response)
+    rows = get_db(OUTPUT_ROOT).lab_rounds(learner, course_id)
+    return {"items": [dict(id=row["id"], kind=row["kind"], inverse=bool(row["inverse"]),
+                           correct=None if row["response"] is None else bool(row["correct"]))
+                      for row in rows]}
+
+
+@app.get("/api/v1/labs/{round_id}")
+async def read_lab(round_id: int, request: Request, response: Response):
+    row = get_db(OUTPUT_ROOT).lab_round(_learner_id(request, response), round_id)
+    if not row:
+        raise HTTPException(404, "未找到实验")
+    return lab_quiz.view(row)
+
+
+@app.post("/api/v1/courses/{course_id}/labs")
+async def start_lab(course_id: str, body: LabStart, request: Request, response: Response):
+    if not store.get_course(course_id) or body.kind not in lab_quiz.TOPICS:
+        raise HTTPException(404, "课程或实验不存在")
+    learner = _learner_id(request, response)
+    db = get_db(OUTPUT_ROOT)
+    last = db.lab_rounds(learner, course_id, body.kind, body.inverse)
+    config = lab_quiz.sample(body.kind, json.loads(last[0]["config"]) if last else None)
+    return lab_quiz.view(db.open_lab(learner, course_id, body.kind, body.inverse, config))
+
+
+@app.post("/api/v1/labs/{round_id}/answer")
+async def answer_lab(round_id: int, body: LabAnswer, request: Request, response: Response):
+    learner = _learner_id(request, response)
+    db = get_db(OUTPUT_ROOT)
+    row = db.lab_round(learner, round_id)
+    if not row:
+        raise HTTPException(404, "未找到实验")
+    if row["response"] is None:
+        value = body.value.strip()
+        try:
+            correct = lab_quiz.evaluate(json.loads(row["config"]), row["inverse"], value)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        row = db.finish_lab(learner, round_id, value, correct)
+    return lab_quiz.view(row)
+
+
+class SprintRequest(BaseModel):
+    minutes: int = Field(ge=2, le=180, strict=True)
+    frequencies: Dict[str, int] = Field(default_factory=dict, max_length=60)
+
+
+@app.post("/api/v1/courses/{course_id}/sprint")
+async def study_sprint(course_id: str, req: SprintRequest, request: Request, response: Response):
+    from src.content.sprint import sprint
+    course = store.get_course(course_id)
+    if not course:
+        raise HTTPException(404, "course not found")
+    if any(n < 1 or n > 60 for n in req.frequencies.values()):
+        raise HTTPException(400, "题目数量超出范围")
+    learner = _learner_id(request, response)
+    return await asyncio.to_thread(sprint, course, store, get_db(OUTPUT_ROOT), learner, req.minutes, req.frequencies, llm is not None)
+
+
 @app.get("/api/v1/courses/{course_id}/study")
 async def study_report(course_id: str, request: Request, response: Response):
     course = store.get_course(course_id)
@@ -314,8 +385,58 @@ async def study_report(course_id: str, request: Request, response: Response):
         raise HTTPException(404, "course not found")
     learner = _learner_id(request, response)
     db = get_db(OUTPUT_ROOT)
-    return {"path": study.study_path(course, db.exercise_events(course_id, learner), store),
+    events = db.exercise_events(course_id, learner)
+    checks = transfer.opportunities(db, store, course, learner)
+    path = study.study_path(course, events, store, checks)
+    return {"path": path, "transfers": checks, "can_generate": llm is not None,
             "history": [_public_note(n) for n in db.notes(learner)]}
+
+
+@app.post("/api/v1/mistakes/{event_id}/transfer")
+async def new_transfer(event_id: int, request: Request, response: Response):
+    learner = _learner_id(request, response)
+    db = get_db(OUTPUT_ROOT)
+    event = db.mistake(learner, event_id)
+    if not event:
+        raise HTTPException(404, "未找到错题")
+    course = store.get_course(event["course_id"])
+    if not course:
+        raise HTTPException(404, "课程已移除")
+    cards = transfer.opportunities(db, store, course, learner)
+    card = next((c for c in cards if c["event"] == event_id), None)
+    if not card or card["status"] != "ready":
+        raise HTTPException(409, "尚未到复测日或题目已更新，请刷新。")
+    if card["attempts"] and "answered" not in card["attempts"][-1]:
+        return card["attempts"][-1]
+    if not llm:
+        raise HTTPException(503, "生成新题需要配置模型")
+    session = store.get_session(course.course_id, card["sid"])
+    ex = next((e for e in session.exercises if recall.item_version(course.course_id, card["sid"], e)
+               == card["version"]), None) if session else None
+    if not ex:
+        raise HTTPException(409, "原题已更新")
+    prior = [json.loads(row["data"])["stem"]
+             for row in db.transfer_history(learner, course.course_id).get(card["version"], [])]
+    previous = db.notes(learner, "drill", event_id)
+    if previous:
+        prior.append(previous[0]["data"]["stem"])
+    try:
+        question = await transfer.generate(llm, session, ex, prior)
+    except Exception as exc:
+        raise HTTPException(422, "新题未通过复核或模型不可用，本次不记作答。") from exc
+    return transfer.public(db.issue_transfer(learner, course.course_id, card, question))
+
+
+@app.post("/api/v1/transfer/{attempt_id}/submit")
+async def submit_transfer(attempt_id: int, choice: int, request: Request, response: Response):
+    learner = _learner_id(request, response)
+    try:
+        row = get_db(OUTPUT_ROOT).answer_transfer(learner, attempt_id, choice, date.today().isoformat())
+    except ValueError as exc:
+        raise HTTPException(400, "选项无效") from exc
+    if not row:
+        raise HTTPException(404, "未找到复测题")
+    return transfer.public(row)
 
 
 def _public_note(note):
@@ -729,7 +850,8 @@ async def session_entry(course_id: str, session_id: str, request: Request, respo
     db = get_db(OUTPUT_ROOT)
     profile = db.profile(course_id, learner)
     entry = decide_level(db, course_id, session_id, prereqs, profile.get("level"),
-                         learner_id=learner)
+                         learner_id=learner,
+                         transfer_misses=transfer.missed_in(db, store, course, learner, session_id))
     questions = diagnosis_questions(store, course_id, prereqs) if entry.needs_diagnosis else []
     titles = {s.session_id: s.title for s in course.all_sessions()}
     return {"level": entry.level, "reason": entry.reason, "needs_diagnosis": bool(questions),
@@ -790,7 +912,8 @@ async def answer_entry_diagnosis(course_id: str, session_id: str, req: Diagnosis
     learner = _learner_id(request, response)
     profile = db.profile(course_id, learner)
     entry = decide_level(db, course_id, session_id, prereqs, profile.get("level"),
-                         diagnosis=diagnosis, learner_id=learner)
+                         diagnosis=diagnosis, learner_id=learner,
+                         transfer_misses=transfer.missed_in(db, store, course, learner, session_id))
     return {"level": entry.level, "reason": entry.reason, "accuracy": round(accuracy, 2), "n": len(asked),
             "needs_confirm": confirm_q is not None, "confirm_question": confirm_q, "evidence": entry.evidence}
 

@@ -58,6 +58,17 @@ CREATE TABLE IF NOT EXISTS learner_events_v2 (
   kind TEXT, correct INTEGER, quality REAL, detail TEXT, attempt_id TEXT,
   response_id TEXT, assisted INTEGER DEFAULT 0, exercise_id TEXT, review TEXT);
 CREATE INDEX IF NOT EXISTS learner_events_v2_session ON learner_events_v2(learner_id, course_id, session_id, id);
+CREATE TABLE IF NOT EXISTS lab_rounds (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, learner_id TEXT NOT NULL, course_id TEXT NOT NULL,
+  kind TEXT NOT NULL, inverse INTEGER NOT NULL, config TEXT NOT NULL, response TEXT, correct INTEGER);
+CREATE INDEX IF NOT EXISTS lab_history ON lab_rounds(learner_id,course_id,id);
+CREATE UNIQUE INDEX IF NOT EXISTS lab_pending ON lab_rounds(learner_id,course_id,kind,inverse)
+  WHERE response IS NULL;
+CREATE TABLE IF NOT EXISTS transfer_attempts (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, learner_id TEXT NOT NULL, course_id TEXT NOT NULL,
+  version TEXT NOT NULL, event_id INTEGER NOT NULL, round INTEGER NOT NULL, data TEXT NOT NULL,
+  choice INTEGER, correct INTEGER, answered TEXT, UNIQUE(learner_id, event_id, round));
+CREATE INDEX IF NOT EXISTS transfer_course ON transfer_attempts(learner_id, course_id);
 CREATE TABLE IF NOT EXISTS study_notes (
   learner_id TEXT, course_id TEXT, session_id TEXT, kind TEXT, ref TEXT, data TEXT, updated REAL,
   PRIMARY KEY (learner_id, kind, ref));
@@ -264,6 +275,52 @@ class DB:
                 quality, (detail or "")[:300], attempt_id, response_id, int(assisted), exercise_id, review))
             self._conn.commit()
             return int(cur.lastrowid), bool(cur.rowcount)
+
+    def lab_rounds(self, learner, course, kind=None, inverse=False):
+        scope = " AND kind=? AND inverse=?" if kind else ""
+        args = (learner, course, kind, inverse) if kind else (learner, course)
+        return self._rows("SELECT * FROM lab_rounds WHERE learner_id=? AND course_id=?" + scope +
+                          " ORDER BY id DESC LIMIT 8", args)
+
+    def open_lab(self, learner, course, kind, inverse, config):
+        self._exec("INSERT OR IGNORE INTO lab_rounds(learner_id,course_id,kind,inverse,config) VALUES(?,?,?,?,?)",
+                   (learner, course, kind, inverse, json.dumps(config)))
+        return self.lab_rounds(learner, course, kind, inverse)[0]
+
+    def lab_round(self, learner, round_id):
+        rows = self._rows("SELECT * FROM lab_rounds WHERE learner_id=? AND id=?", (learner, round_id))
+        return rows[0] if rows else None
+
+    def finish_lab(self, learner, round_id, response, correct):
+        self._exec("UPDATE lab_rounds SET response=?, correct=? WHERE learner_id=? AND id=? AND response IS NULL",
+                   (response, correct, learner, round_id))
+        return self.lab_round(learner, round_id)
+
+    def transfer_history(self, learner, course):
+        result = {}
+        for row in self._rows("SELECT * FROM transfer_attempts WHERE learner_id=? AND course_id=? ORDER BY id",
+                              (learner, course)):
+            result.setdefault(row["version"], []).append(row)
+        return result
+
+    def issue_transfer(self, learner, course, card, question):
+        key = learner, card["event"], len(card["attempts"])
+        self._exec("INSERT OR IGNORE INTO transfer_attempts (learner_id,event_id,round,course_id,version,data) "
+                   "VALUES (?,?,?,?,?,?)", (*key, course, card["version"], json.dumps(question, ensure_ascii=False)))
+        return self._rows("SELECT * FROM transfer_attempts WHERE learner_id=? AND event_id=? AND round=?", key)[0]
+
+    def answer_transfer(self, learner, attempt, choice, day):
+        query = "SELECT * FROM transfer_attempts WHERE learner_id=? AND id=?"
+        args = learner, attempt
+        rows = self._rows(query, args)
+        if not rows:
+            return None
+        data = json.loads(rows[0]["data"])
+        if not 0 <= choice < len(data["options"]):
+            raise ValueError("invalid option")
+        self._exec("UPDATE transfer_attempts SET choice=?, correct=?, answered=? "
+                   "WHERE learner_id=? AND id=? AND answered IS NULL", (choice, choice == data["answer"], day, *args))
+        return self._rows(query, args)[0]
 
     def save_note(self, learner, course, session, kind, ref, data, *, once=False):
         action = "IGNORE" if once else "REPLACE"

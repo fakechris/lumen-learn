@@ -46,6 +46,63 @@ try {
   await bits.locator("#reset").click();
   assert.equal(await bits.locator("#weights").textContent(), "8 + 4 + 1 = 13");
   console.log("Lab input, reset and queued teacher controls passed.");
+  await page.addScriptTag({ type: "module", content: read("../client/js/board-selection.js")
+    + "\nwindow.installBoardSelection = installBoardSelection;" });
+  await page.waitForFunction(() => !!window.installBoardSelection);
+  await page.evaluate(() => {
+    document.body.style.margin = "0";
+    document.body.innerHTML = `<div class="wb-card revealed"><div class="figure">
+      <svg width="400" height="200">
+        <text x="80" y="100">电<tspan>源</tspan></text>
+        <text x="80" y="110" opacity="0">隐藏</text>
+        <text x="260" y="100">电阻</text>
+      </svg></div></div>`;
+    document.querySelector(".wb-card").sourceBoard = {
+      board_uid: 1, step_id: 2, type: "illustration", caption: "电路"
+    };
+    window.installBoardSelection(document.body, selection => { window.hit = selection; },
+      message => { throw Error(message); }).start();
+  });
+  await page.mouse.move(40, 50);
+  await page.mouse.down();
+  await page.mouse.move(160, 150);
+  await page.mouse.up();
+  const hit = await page.evaluate(() => window.hit);
+  assert.deepEqual(hit.labels, ["电源"]);
+  assert.deepEqual(hit.region, [10,25,40,75]);
+  console.log("Diagram selection and visible text passed.");
+  for (const file of ["lab-quiz.js", "elements.js", "widgets.js"]) {
+    await page.route(origin + file, route => route.fulfill({
+      contentType: "text/javascript", body: read("../client/js/" + file)
+    }));
+  }
+  // Keep history pending while the student starts typing.
+  let release;
+  const pending = new Promise(resolve => { release = resolve; });
+  await page.route(origin + "api/v1/courses/demo/labs", async route => {
+    if (route.request().method() === "GET") {
+      await pending;
+      return route.fulfill({ json: { items: [] } });
+    }
+    return route.fulfill({ json: {
+      id: 1, kind: "ohm", inverse: false, question: "电流？", labels: ["6 V", "12 Ω", "? A"]
+    } });
+  });
+  await page.evaluate(async () => {
+    const { mountLabs } = await import("/lab-quiz.js");
+    document.body.innerHTML = "<details><summary>实验</summary><div></div></details>";
+    mountLabs(document.querySelector("details"), { course_id: "demo" });
+  });
+  await page.locator("summary").click();
+  await page.getByText("出题").click();
+  try {
+    const field = page.getByLabel("实验答案");
+    await field.fill("0.5");
+    assert.equal(await field.inputValue(), "0.5");
+  } finally {
+    release();
+  }
+  console.log("Answer entry with pending history passed.");
 } finally {
   await browser.close();
 }

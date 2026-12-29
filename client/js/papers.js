@@ -28,7 +28,10 @@ export function showPapers(host, app, course) {
   const status = host.querySelector("[role=status]"), model = host.querySelector("[data-model]");
   const manual = host.querySelector("[data-manual]");
   const sessions = new Map(app.sessions.map(s => [s.session_id, s.title]));
+  const sprint = document.getElementById("sprint");
   const reset = () => {
+    sprint.frequencies = {};
+    sprint.notify();
     host.stamp = Symbol();
     output.replaceChildren();
     status.textContent = "";
@@ -45,6 +48,8 @@ export function showPapers(host, app, course) {
       if (!groups.has(row.sid)) groups.set(row.sid, []);
       groups.get(row.sid).push(row);
     }
+    sprint.frequencies = Object.fromEntries([...groups].filter(([id]) => id).map(([id, group]) => [id, group.length]));
+    sprint.notify();
     status.textContent = `${mode} · ${new Set(rows.map(r => r.paper)).size} 份试卷 · 去重后 ${rows.length} 题 · 可逐题修改归类`;
     for (const [sid, group] of [...groups].sort((a, b) => b[1].length - a[1].length)) {
       const section = add(output, "section", "");

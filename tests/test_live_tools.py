@@ -35,3 +35,16 @@ def test_first_socket_uses_http_identity(monkeypatch, tmp_path):
     assert "no-store" in response.headers["cache-control"]
     with client.websocket_connect("/api/v1/whiteboard/ws") as socket:
         assert socket.receive_json()["learner_id"] == client.cookies["lumen_learner"]
+
+
+@pytest.mark.parametrize("board", [
+    Illustration(board_uid=2, step_id=3, caption="图", svg='<svg xmlns="http://www.w3.org/2000/svg"><text>电<tspan>源</tspan></text></svg>'),
+    Graph(board_uid=2, step_id=3, title="图", mermaid='graph TD; A["电源"]-->B[电阻]'),
+])
+def test_visual_evidence(board):
+    data = dict(board_uid=2, page_id="visual", step_id=3, start=0, quote="图", region=(1, 2, 30, 40))
+    focus = selection_focus(board, BoardSelection(**data, labels=["电源", "伪造", "电"]))
+    assert "位置由客户端提供" in focus and "['电源']" in focus and "伪造" not in focus
+    for labels in [["x"]*7, ["x"*81]]:
+        with pytest.raises(ValidationError):
+            BoardSelection(**data, labels=labels)

@@ -390,7 +390,7 @@ svg.concept-map path.lit { stroke: #c0392b !important; }
 
 #recall { padding:16px 20px; border-radius:16px; background:#eff6ff; color:#1e3a5f; }
 #recall header, #recall details > div { display:flex; align-items:center; gap:12px; flex-wrap:wrap; }
-#recall b, #recall details > div > div { flex:1; min-width:180px; }
+#recall .recall-heading, #recall details > div > div { flex:1; min-width:180px; }
 #recall summary { margin-top:10px; font-size:.9rem; cursor:pointer; }
 #recall details > div { padding:12px 0; border-top:1px solid #d4e4f5; margin-top:10px; }
 #recall p { margin:4px 0; overflow-wrap:anywhere; }
@@ -447,3 +447,41 @@ svg.concept-map path.lit { stroke: #c0392b !important; }
   .controls { gap:5px; }
   .round { width:44px; height:44px; }
 }
+
+#sprint { padding:16px 20px; border:1px solid #dbe3ee; border-radius:16px; background:white; color:#233d60; }
+#sprint > div:first-child, #sprint section { display:flex; gap:10px; flex-wrap:wrap; align-items:center; }
+#sprint input { width:5rem; border-radius:8px; border:1px solid #b7c9e0; padding:6px; font-weight:600; }
+#sprint small { display:block; font-size:.85rem; color:#526681; margin:6px 0; line-height:1.5; }
+#sprint section { padding:12px 0; border-top:1px solid #e8eef4; }
+#sprint section div { flex:1; min-width:140px; }
+#sprint b { display:block; margin-top:16px; }
+#sprint summary { cursor:pointer; font-size:.9rem; }
+#sprint details p { margin:8px 0; font-size:.86rem; }
+#sprint output { font-variant-numeric:tabular-nums; }
+@media (max-width:680px) {
+  .home-mastery .n { margin-left:auto; }
+  .home-mastery .mastery.wide { order:1; width:100%; margin:0; gap:10px; }
+  .home-mastery .mastery.wide i { flex:1; min-width:0; }
+}
+#study .transfer { border-radius:12px; background:white; margin:12px 0; padding:6px 14px; }
+#study .transfer > summary { color:#066959; font-weight:600; }
+#study .transfer button { text-align:left; margin:5px 0; display:block; }
+#study .transfer details { font-size:.86rem; }
+#recall .recall-heading small, #study > small { display:block; margin:4px 0; line-height:1.5; }
+#study > small { color:#35645c; }
+#sprint section:has(button:focus-visible), #study .transfer section:focus-within { outline:2px solid #16866e; outline-offset:3px; }
+
+#labs { border:1px solid #cedfdc; background:#fff; padding:16px 18px; border-radius:16px; color:#164e43; }
+#labs summary { cursor:pointer; font-weight:600; }
+#labs details, #labs p, #labs small { display:block; margin:12px 0; line-height:1.5; }
+#labs small, #labs [role=status] { font-size:.86rem; color:#50697a; }
+#labs > div > div:first-child, #labs form { display:flex; flex-wrap:wrap; gap:8px; margin-top:14px; }
+#labs select, #labs input { padding:8px; border:1px solid #b9cec9; border-radius:9px; min-width:0; }
+#labs form input { flex:1; }
+#labs details button { margin:6px 6px 0 0; }
+#labs svg { display:block; width:100%; max-width:500px; margin:14px auto; background:#f4f9fc; border-radius:14px; }
+#labs svg path, #labs svg rect { fill:none; stroke:#21736c; stroke-width:3; stroke-linejoin:round; }
+#labs svg rect { fill:#daeee6; }
+#labs svg text { text-anchor:middle; font:600 16px system-ui; fill:#596c76; }
+#labs svg text[role] { cursor:pointer; fill:#10487a; font-size:18px; }
+#labs svg text.active { fill:#9a4208; text-decoration:underline; }

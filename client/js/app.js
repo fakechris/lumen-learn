@@ -5,7 +5,9 @@
  * audio clock, and sends acks / answers / interjections back.
  */
 import { installVoice } from "./voice.js";
+import { mountLabs } from "./lab-quiz.js";
 import { showExam } from "./exam.js";
+import { mountSprint } from "./sprint.js";
 import { showStudy } from "./study.js";
 import { showPapers } from "./papers.js";
 import { showRecall } from "./recall.js";
@@ -164,7 +166,9 @@ class App {
       $("homeMastery").innerHTML = m.course ? `<span class="k">掌握度</span>${masteryBars(m.course, true)}<span class="n">综合 ${Math.round(m.composite)}</span>` : "";
     } catch (e) { $("homeMastery").innerHTML = ""; }
     if (this.course !== c) return;
+    mountLabs($("labs"), c);
     showExam(this, c);
+    mountSprint($("sprint"), this, c);
     showStudy($("study"), this, c);
     showRecall($("recall"), this, c);
     showPapers($("papers"), this, c);
@@ -568,7 +572,7 @@ class App {
     this.selector = installBoardSelection(this.board.canvas, selection => {
       this.resetSelection();
       this.interject.selection = selection;
-      $("boardQuote").textContent = "「" + selection.quote + "」 ×";
+      $("boardQuote").textContent = "「" + [selection.quote, ...(selection.labels || [])].join(" · ") + "」 ×";
       $("boardQuote").hidden = false;
       $("interjectInput").placeholder = "直接发送，或补充你的问题";
       $("interjectInput").focus();
@@ -958,6 +962,7 @@ class App {
   async on_response_complete() {
     this.setState("finished");
     this.markProgress(this.sessionId, { finished: true });
+    $("sprint").completed?.(this.sessionId);
     this.renderKeypoints(null);
     this.addBubble("tutor", "本节课程内容已讲完。你可以做几道课后练习，进入下一课，或者退出当前课程。", { kind: "结课" });
     this.setSubtitle("本节课程内容已讲完。", false);
@@ -1008,7 +1013,7 @@ class App {
     if (!text || !this.interject) return;
     $("interjectBox").classList.remove("open");
     this.resetSelection();
-    this.addBubble("student", selection ? "「" + selection.quote + "」" + text : text);
+    this.addBubble("student", selection ? "「" + [selection.quote, ...(selection.labels || [])].join(" · ") + "」" + text : text);
     this.interject.bubble = this.addBubble("tutor", "正在准备岔路讲解…", { streaming: true, kind: "岔路" });
     this.interject.question = text;
     // show the detour in the keypoints list as a sub-item of the current point

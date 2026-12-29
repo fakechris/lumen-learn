@@ -1,3 +1,4 @@
+import { showTransfers } from "./transfer.js";
 import { renderExam } from "./exam.js";
 
 import { element, button } from "./elements.js";
@@ -47,7 +48,7 @@ export async function showStudy(host, app, course) {
   try {
     const res = await fetch(`/api/v1/courses/${course.course_id}/study`);
     if (!res.ok) throw new Error("学习记录读取失败");
-    const { path, history } = await res.json();
+    const { path, history, transfers, can_generate } = await res.json();
     if (host.stamp !== stamp || !path.length) return;
     const start = (s) => app.startSession(s.sid, null, { level: s.level, skipEntry: s.level !== "standard" });
     const names = { novice: "补讲", standard: "学习", fast: "快进" };
@@ -55,6 +56,7 @@ export async function showStudy(host, app, course) {
     element(host, "b", `下一步 · ${top.title}`);
     button(host, names[top.level], () => start(top));
     element(host, "small", top.reason);
+    showTransfers(host, transfers, can_generate, app, course);
     const report = element(host, "details");
     element(report, "summary", "学习报告与推荐顺序");
     element(report, "p", "优先补弱，再按课程顺序学习新内容。最近十次课后练习从左到右，✓ 表示独立答对，○ 表示答错或用过提示。");
