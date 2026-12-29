@@ -58,6 +58,12 @@ CREATE TABLE IF NOT EXISTS learner_events_v2 (
   kind TEXT, correct INTEGER, quality REAL, detail TEXT, attempt_id TEXT,
   response_id TEXT, assisted INTEGER DEFAULT 0, exercise_id TEXT, review TEXT);
 CREATE INDEX IF NOT EXISTS learner_events_v2_session ON learner_events_v2(learner_id, course_id, session_id, id);
+CREATE TABLE IF NOT EXISTS lab_rounds (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, learner_id TEXT NOT NULL, course_id TEXT NOT NULL,
+  kind TEXT NOT NULL, inverse INTEGER NOT NULL, config TEXT NOT NULL, response TEXT, correct INTEGER);
+CREATE INDEX IF NOT EXISTS lab_history ON lab_rounds(learner_id,course_id,id);
+CREATE UNIQUE INDEX IF NOT EXISTS lab_pending ON lab_rounds(learner_id,course_id,kind,inverse)
+  WHERE response IS NULL;
 CREATE TABLE IF NOT EXISTS transfer_attempts (
   id INTEGER PRIMARY KEY AUTOINCREMENT, learner_id TEXT NOT NULL, course_id TEXT NOT NULL,
   version TEXT NOT NULL, event_id INTEGER NOT NULL, round INTEGER NOT NULL, data TEXT NOT NULL,
@@ -269,6 +275,26 @@ class DB:
                 quality, (detail or "")[:300], attempt_id, response_id, int(assisted), exercise_id, review))
             self._conn.commit()
             return int(cur.lastrowid), bool(cur.rowcount)
+
+    def lab_rounds(self, learner, course, kind=None, inverse=False):
+        scope = " AND kind=? AND inverse=?" if kind else ""
+        args = (learner, course, kind, inverse) if kind else (learner, course)
+        return self._rows("SELECT * FROM lab_rounds WHERE learner_id=? AND course_id=?" + scope +
+                          " ORDER BY id DESC LIMIT 8", args)
+
+    def open_lab(self, learner, course, kind, inverse, config):
+        self._exec("INSERT OR IGNORE INTO lab_rounds(learner_id,course_id,kind,inverse,config) VALUES(?,?,?,?,?)",
+                   (learner, course, kind, inverse, json.dumps(config)))
+        return self.lab_rounds(learner, course, kind, inverse)[0]
+
+    def lab_round(self, learner, round_id):
+        rows = self._rows("SELECT * FROM lab_rounds WHERE learner_id=? AND id=?", (learner, round_id))
+        return rows[0] if rows else None
+
+    def finish_lab(self, learner, round_id, response, correct):
+        self._exec("UPDATE lab_rounds SET response=?, correct=? WHERE learner_id=? AND id=? AND response IS NULL",
+                   (response, correct, learner, round_id))
+        return self.lab_round(learner, round_id)
 
     def transfer_history(self, learner, course):
         result = {}

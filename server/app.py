@@ -29,7 +29,7 @@ from src.content.feynman import FeynmanSession, MAX_ROUNDS, feynman_summary, fey
 from src.content.pipeline import ContentPipeline
 from src.protocol.session import CourseStructure
 from src.content.store import CourseStore
-from src.content import recall, study, transfer
+from src.content import lab_quiz, recall, study, transfer
 from src.llm.client import make_client
 from src.llm.usage import GLOBAL_LEDGER
 from src.obs.db import get_db
@@ -305,6 +305,60 @@ async def course_recall(course_id: str, request: Request, response: Response):
     if not course:
         raise HTTPException(404, "course not found")
     return recall.queue(get_db(OUTPUT_ROOT), store, course, _learner_id(request, response))
+
+
+class LabStart(BaseModel):
+    kind: str
+    inverse: bool = False
+
+
+class LabAnswer(BaseModel):
+    value: str = Field(min_length=1, max_length=32)
+
+
+@app.get("/api/v1/courses/{course_id}/labs")
+async def lab_history(course_id: str, request: Request, response: Response):
+    learner = _learner_id(request, response)
+    rows = get_db(OUTPUT_ROOT).lab_rounds(learner, course_id)
+    return {"items": [dict(id=row["id"], kind=row["kind"], inverse=bool(row["inverse"]),
+                           correct=None if row["response"] is None else bool(row["correct"]))
+                      for row in rows]}
+
+
+@app.get("/api/v1/labs/{round_id}")
+async def read_lab(round_id: int, request: Request, response: Response):
+    row = get_db(OUTPUT_ROOT).lab_round(_learner_id(request, response), round_id)
+    if not row:
+        raise HTTPException(404, "未找到实验")
+    return lab_quiz.view(row)
+
+
+@app.post("/api/v1/courses/{course_id}/labs")
+async def start_lab(course_id: str, body: LabStart, request: Request, response: Response):
+    if not store.get_course(course_id) or body.kind not in lab_quiz.TOPICS:
+        raise HTTPException(404, "课程或实验不存在")
+    learner = _learner_id(request, response)
+    db = get_db(OUTPUT_ROOT)
+    last = db.lab_rounds(learner, course_id, body.kind, body.inverse)
+    config = lab_quiz.sample(body.kind, json.loads(last[0]["config"]) if last else None)
+    return lab_quiz.view(db.open_lab(learner, course_id, body.kind, body.inverse, config))
+
+
+@app.post("/api/v1/labs/{round_id}/answer")
+async def answer_lab(round_id: int, body: LabAnswer, request: Request, response: Response):
+    learner = _learner_id(request, response)
+    db = get_db(OUTPUT_ROOT)
+    row = db.lab_round(learner, round_id)
+    if not row:
+        raise HTTPException(404, "未找到实验")
+    if row["response"] is None:
+        value = body.value.strip()
+        try:
+            correct = lab_quiz.evaluate(json.loads(row["config"]), row["inverse"], value)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        row = db.finish_lab(learner, round_id, value, correct)
+    return lab_quiz.view(row)
 
 
 class SprintRequest(BaseModel):

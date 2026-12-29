@@ -355,6 +355,7 @@ class BoardSelection(BaseModel):
     step_id: int
     start: int = Field(ge=0)
     quote: str = Field(min_length=1, max_length=480)
+    labels: List[Annotated[str, Field(min_length=1, max_length=80)]] = Field(default_factory=list, max_length=6)
     region: Optional[tuple[int, int, int, int]] = None  # left/top/right/bottom in percent
 
 

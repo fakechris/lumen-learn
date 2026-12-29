@@ -470,3 +470,18 @@ svg.concept-map path.lit { stroke: #c0392b !important; }
 #recall .recall-heading small, #study > small { display:block; margin:4px 0; line-height:1.5; }
 #study > small { color:#35645c; }
 #sprint section:has(button:focus-visible), #study .transfer section:focus-within { outline:2px solid #16866e; outline-offset:3px; }
+
+#labs { border:1px solid #cedfdc; background:#fff; padding:16px 18px; border-radius:16px; color:#164e43; }
+#labs summary { cursor:pointer; font-weight:600; }
+#labs details, #labs p, #labs small { display:block; margin:12px 0; line-height:1.5; }
+#labs small, #labs [role=status] { font-size:.86rem; color:#50697a; }
+#labs > div > div:first-child, #labs form { display:flex; flex-wrap:wrap; gap:8px; margin-top:14px; }
+#labs select, #labs input { padding:8px; border:1px solid #b9cec9; border-radius:9px; min-width:0; }
+#labs form input { flex:1; }
+#labs details button { margin:6px 6px 0 0; }
+#labs svg { display:block; width:100%; max-width:500px; margin:14px auto; background:#f4f9fc; border-radius:14px; }
+#labs svg path, #labs svg rect { fill:none; stroke:#21736c; stroke-width:3; stroke-linejoin:round; }
+#labs svg rect { fill:#daeee6; }
+#labs svg text { text-anchor:middle; font:600 16px system-ui; fill:#596c76; }
+#labs svg text[role] { cursor:pointer; fill:#10487a; font-size:18px; }
+#labs svg text.active { fill:#9a4208; text-decoration:underline; }

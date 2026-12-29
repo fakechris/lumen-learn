@@ -1,0 +1,81 @@
+"""Numeric diagram exercises. Only the server holds the full experiment until grading."""
+from decimal import Decimal
+import json
+import random
+import re
+
+from src.content.widget_generator import render_lab
+from src.protocol.session import WidgetSpec
+
+TOPICS = ("ohm", "perimeter", "map_scale", "binary")
+
+
+def sample(kind, previous=None):
+    rng = random.SystemRandom()
+    while True:
+        if kind == "ohm":
+            resistance = rng.choice([4, 5, 8, 10, 12, 16, 20])
+            voltage = rng.choice([i for i in range(1, 25) if 1000*i % resistance == 0])
+            config = dict(kind=kind, resistance=resistance, voltage=voltage)
+        elif kind == "perimeter":
+            width, height = rng.sample(range(2, 11), 2)
+            config = dict(kind=kind, width=min(width, height), perimeter=2*(width+height))
+        elif kind == "map_scale":
+            config = dict(kind=kind, denominator=rng.randint(2, 80)*10000, distance=rng.randint(2, 10))
+        elif kind == "binary":
+            config = dict(kind=kind, number=rng.randint(2, 254))
+        else:
+            raise ValueError("unknown topic")
+        if config != previous:
+            return config
+
+
+def task(c, inverse):
+    """Return diagram labels, target, exact solution and worked explanation."""
+    if c["kind"] == "ohm":
+        u, r = c["voltage"], c["resistance"]
+        i = Decimal(u)/r
+        if inverse:
+            return [f"{u} V", "? Ω", f"{i} A"], "电阻是多少 Ω？", r, f"R = U ÷ I = {u} ÷ {i} = {r} Ω"
+        return [f"{u} V", f"{r} Ω", "? A"], "通过电阻的电流是多少 A？", i, f"I = U ÷ R = {u} ÷ {r} = {i} A"
+    if c["kind"] == "perimeter":
+        w, p = c["width"], c["perimeter"]
+        h = p//2 - w
+        if inverse:
+            return [f"周长 {p} cm", f"长 {h} cm", "宽 ? cm"], "矩形的宽是多少 cm？", w, f"宽 = {p} ÷ 2 − {h} = {w} cm"
+        return [f"周长 {p} cm", f"长 {h} cm", f"宽 {w} cm"], "面积是多少 cm²？", w*h, f"长 × 宽 = {h} × {w} = {h*w} cm²"
+    if c["kind"] == "map_scale":
+        n, d = c["denominator"], c["distance"]
+        km = Decimal(n*d)/100000
+        if inverse:
+            return [f"图上 {d} cm", "1 : ?", f"实地 {km} km"], "比例尺 1 : N 中的 N 是多少？", n, f"先换成厘米，{km} × 100000 ÷ {d} = {n}"
+        return [f"图上 {d} cm", f"1 : {n}", "实地 ? km"], "实地距离是多少 km？", km, f"{d} × {n} ÷ 100000 = {km} km"
+    n = c["number"]
+    bits = f"{n:08b}"
+    terms = " + ".join(str(2**(7-i)) for i, b in enumerate(bits) if b == "1")
+    if inverse:
+        return [str(n), "????????"], "写出对应的八位二进制数（含前导零）。", bits, f"{n} = {terms}，对应 {bits}"
+    return ["?", bits], "对应的无符号十进制整数是多少？", n, f"将亮起的位权相加，{terms} = {n}"
+
+
+def evaluate(config, inverse, value):
+    expected = task(config, inverse)[2]
+    if isinstance(expected, str):
+        if not re.fullmatch("[01]{8}", value):
+            raise ValueError("请填写八位 0 或 1")
+        return value == expected
+    if not re.fullmatch(r"(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)", value):
+        raise ValueError("请填写非负数字，不带单位")
+    return Decimal(value) == expected
+
+
+def view(row):
+    config = json.loads(row["config"])
+    labels, question, answer, explanation = task(config, row["inverse"])
+    result = dict(id=row["id"], kind=config["kind"], inverse=bool(row["inverse"]),
+                  labels=labels, question=question)
+    if row["response"] is not None:
+        widget = WidgetSpec(kind="explorable", lab=config)
+        result.update(response=row["response"], correct=bool(row["correct"]), answer=str(answer),
+                      explanation=explanation, html=render_lab(widget))
+    return result
