@@ -10,6 +10,13 @@ from src.content.widget_generator import render_lab
 from src.protocol.session import LabTopic, WidgetSpec
 
 TOPICS = get_args(LabTopic)
+# Only transfer between relations expressible as a scaled product.
+RELATIONS = {
+    "wave": "波速 = 频率 × 波长", "sales": "销售额 = 单价 × 销量",
+    "solution": "溶质质量 = 溶液质量 × 质量分数",
+    "map_scale": "实地距离 = 图上距离 × 比例尺分母（统一单位）",
+}
+
 # First factor, second factor, result, units and divisor.
 PRODUCTS = {
     "solution": ("mass", "percent", "溶液质量", "质量分数", "溶质质量", "g", "%", "g", 100),
@@ -99,9 +106,15 @@ def view(row):
     labels, question, answer, explanation = task(config, row["inverse"])
     result = dict(id=row["id"], kind=config["kind"], inverse=bool(row["inverse"]),
                   labels=labels, question=question)
+    if row.get("bridge"):
+        result["bridge"] = json.loads(row["bridge"])
     if row.get("binding"):
         result["concept"] = json.loads(row["binding"])["concept"]
     if row["response"] is not None:
+        if row.get("bridge"):
+            source = result["bridge"]["source"]
+            result["connection"] = (f"原题：{RELATIONS[source]}。本题：{RELATIONS[config['kind']]}。"
+                                    "两者都可以先统一单位，再用乘积除以已知因数求另一个因数。")
         widget = WidgetSpec(kind="explorable", lab=config)
         result.update(response=row["response"], correct=bool(row["correct"]), answer=str(answer),
                       explanation=explanation, html=render_lab(widget))

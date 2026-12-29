@@ -70,3 +70,107 @@ def test_paired_report_and_version_cutoff(clients):
     assert publish(teacher, 2, []).is_success
     assert not b.get(LABS).json()["plan"]["steps"]
     assert teacher.get(PLAN + "?revision=4").status_code == 404
+
+
+def two_chapters(monkeypatch):
+    course = server.store.get_course("course_demo")
+    first = course.chapters[0]
+    first.title = "甲章"
+    lesson = first.sessions[0]
+    lesson.lab_topics = ["wave"]
+    other = lesson.model_copy(update={"session_id": "second", "lab_topics": ["sales"], "core_concept": "销售额"})
+    course.chapters.append(first.model_copy(update={"chapter_id": "other", "title": "乙章", "sessions": [other]}))
+    monkeypatch.setattr(server.store, "get_course", lambda cid: course)
+    return course
+
+
+def test_generate_preview_and_transfer(clients, monkeypatch):
+    teacher, student, other, _ = clients
+    course = two_chapters(monkeypatch)
+    draft = teacher.get(PLAN + "/draft").json()
+    assert draft["generation_mode"] == "rules"
+    assert [item["sid"] for item in draft["experiments"]] == ["sess_1", "second"]
+    assert all(len(item["steps"]) == 2 and "hkControl" in item["html"] for item in draft["experiments"])
+    assert not teacher.get(PLAN).json()["revision"]
+    assert publish(teacher, 0, [dict(kind="sales", inverse=True)]).is_success
+    monkeypatch.setenv("LUMEN_STUDENT_ONLY", "1")
+    assert student.get(PLAN + "/draft").status_code == 403
+    source = student.post(LABS, json={"kind": "wave"}).json()
+    payload = dict(kind="sales", inverse=True, source_id=source["id"])
+    assert student.post(LABS, json=payload).status_code == 409
+    x, y, _ = source["labels"]
+    result = str(int(x.split()[0])*int(y.split()[0]))
+    student.post(f"/api/v1/labs/{source['id']}/answer", json={"value": result})
+    assert other.post(LABS, json=payload).status_code == 409
+    assert student.post(LABS, json={**payload, "inverse": False}).status_code == 409
+    assert student.get(LABS).json()["bridges"][0]["destination"] == "乙章"
+    second = course.chapters.pop()
+    course.chapters[0].sessions.append(second.sessions[0])
+    assert student.post(LABS, json=payload).status_code == 409
+    course.chapters[0].sessions.pop()
+    course.chapters.append(second)
+    target = student.post(LABS, json=payload).json()
+    assert target["bridge"]["source_id"] == source["id"] and "connection" not in target
+    price, _, total = target["labels"]
+    value = str(int(total.split()[0]) // int(price.split()[0]))
+    done = student.post(f"/api/v1/labs/{target['id']}/answer", json={"value": value}).json()
+    assert done["correct"] and "波速" in done["connection"] and "销售额" in done["connection"]
+    assert not student.get(LABS).json()["bridges"]
+    monkeypatch.delenv("LUMEN_STUDENT_ONLY")
+    assert teacher.get(PLAN).json()["outcomes"][0] == {"transfers": 1, "passed": 1, "intervals": []}
+
+
+def test_recall_intervals_and_old_rows():
+    from src.content.lab_learning import DAY, retention
+    rows = [dict(issued_at=None, answered_at=None, correct=True)]
+    assert retention(rows) == (0, None, [])
+    def add(issued, answered, correct=True):
+        rows.append(dict(issued_at=issued*DAY, answered_at=answered*DAY, correct=correct))
+        return retention(rows)
+    assert add(0, 0) == (0, DAY, [])
+    assert add(.5, 1) == (0, 2*DAY, [])  # opening early and waiting cannot qualify
+    assert add(2, 2) == (1, 5*DAY, [(1, True)])
+    assert add(5, 5, False) == (0, None, [(1, True), (3, False)])
+    add(6, 6)
+    for day in [7, 10, 17, 31, 61]:
+        stage, due, checks = add(day, day)
+    assert stage == 5 and due is None and len(checks) == 7
+
+
+def test_retention_scoped_to_plan_and_identity(clients, monkeypatch):
+    from src.content.lab_learning import DAY
+    from types import SimpleNamespace
+    import src.obs.db as database
+    teacher, a, b, _ = clients
+    now = [1700000000]
+    clock = SimpleNamespace(time=lambda: now[0])
+    monkeypatch.setattr(database, "time", clock)
+    monkeypatch.setattr(server.lab_learning, "time", clock)
+    publish(teacher, 0, [STEP])
+    answer(a, True)
+    answer(a, True)
+    assert not a.get(LABS).json()["reviews"][0]["ready"]
+    assert not b.get(LABS).json()["reviews"]
+    now[0] += DAY
+    assert a.get(LABS).json()["reviews"][0]["ready"]
+    answer(a, True)
+    assert a.get(LABS).json()["reviews"][0]["days"] == 3
+    now[0] += 3*DAY
+    answer(a, False)
+    assert a.get(LABS).json()["reviews"][0]["restart"]
+    assert teacher.get(PLAN).json()["outcomes"][0]["intervals"] == [
+        dict(days=1, tested=1, hits=1), dict(days=3, tested=1, hits=0)]
+    publish(teacher, 1, [STEP])
+    assert teacher.get(PLAN).json()["outcomes"][0]["intervals"] == []
+
+
+def test_draft_does_not_silently_assign_keyword_matches(clients, monkeypatch):
+    teacher, *_ = clients
+    assert teacher.get(PLAN + "/draft").json() == {"generation_mode": "rules", "experiments": []}
+    course = server.store.get_course("course_demo")
+    lesson = course.all_sessions()[0]
+    lesson.core_concept = "波速"
+    monkeypatch.setattr(server.store, "get_course", lambda cid: course)
+    item, = teacher.get(PLAN + "/draft").json()["experiments"]
+    assert "独立练习" in item["basis"] and item["steps"][0]["kind"] == "wave"
+    assert "concept" not in teacher.post(LABS, json={"kind": "wave"}).json()
