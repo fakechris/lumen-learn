@@ -307,6 +307,23 @@ async def course_recall(course_id: str, request: Request, response: Response):
     return recall.queue(get_db(OUTPUT_ROOT), store, course, _learner_id(request, response))
 
 
+class SprintRequest(BaseModel):
+    minutes: int = Field(ge=2, le=180, strict=True)
+    frequencies: Dict[str, int] = Field(default_factory=dict, max_length=60)
+
+
+@app.post("/api/v1/courses/{course_id}/sprint")
+async def study_sprint(course_id: str, req: SprintRequest, request: Request, response: Response):
+    from src.content.sprint import sprint
+    course = store.get_course(course_id)
+    if not course:
+        raise HTTPException(404, "course not found")
+    if any(n < 1 or n > 60 for n in req.frequencies.values()):
+        raise HTTPException(400, "题目数量超出范围")
+    learner = _learner_id(request, response)
+    return await asyncio.to_thread(sprint, course, store, get_db(OUTPUT_ROOT), learner, req.minutes, req.frequencies)
+
+
 @app.get("/api/v1/courses/{course_id}/study")
 async def study_report(course_id: str, request: Request, response: Response):
     course = store.get_course(course_id)

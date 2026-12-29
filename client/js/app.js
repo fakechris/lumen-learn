@@ -6,6 +6,7 @@
  */
 import { installVoice } from "./voice.js";
 import { showExam } from "./exam.js";
+import { mountSprint } from "./sprint.js";
 import { showStudy } from "./study.js";
 import { showPapers } from "./papers.js";
 import { showRecall } from "./recall.js";
@@ -165,6 +166,7 @@ class App {
     } catch (e) { $("homeMastery").innerHTML = ""; }
     if (this.course !== c) return;
     showExam(this, c);
+    mountSprint($("sprint"), this, c);
     showStudy($("study"), this, c);
     showRecall($("recall"), this, c);
     showPapers($("papers"), this, c);
@@ -958,6 +960,7 @@ class App {
   async on_response_complete() {
     this.setState("finished");
     this.markProgress(this.sessionId, { finished: true });
+    $("sprint").completed?.(this.sessionId);
     this.renderKeypoints(null);
     this.addBubble("tutor", "本节课程内容已讲完。你可以做几道课后练习，进入下一课，或者退出当前课程。", { kind: "结课" });
     this.setSubtitle("本节课程内容已讲完。", false);
