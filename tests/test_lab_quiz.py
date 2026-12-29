@@ -9,6 +9,9 @@ CASES = [
     (dict(kind="ohm", voltage=6, resistance=12), "0.5", "12"),
     (dict(kind="perimeter", perimeter=14, width=3), "12", "3"),
     (dict(kind="map_scale", distance=3, denominator=200000), "6", "200000"),
+    (dict(kind="solution", mass=130, percent=7), "9.1", "7"),
+    (dict(kind="sales", price=12, quantity=8), "96", "8"),
+    (dict(kind="wave", frequency=5, wavelength=7), "35", "7"),
     (dict(kind="binary", number=13), "13", "00001101"),
 ]
 

@@ -4,10 +4,18 @@ import json
 import random
 import re
 
-from src.content.widget_generator import render_lab
-from src.protocol.session import WidgetSpec
+from typing import get_args
 
-TOPICS = ("ohm", "perimeter", "map_scale", "binary")
+from src.content.widget_generator import render_lab
+from src.protocol.session import LabTopic, WidgetSpec
+
+TOPICS = get_args(LabTopic)
+# First factor, second factor, result, units and divisor.
+PRODUCTS = {
+    "solution": ("mass", "percent", "溶液质量", "质量分数", "溶质质量", "g", "%", "g", 100),
+    "wave": ("frequency", "wavelength", "频率", "波长", "波速", "Hz", "m", "m/s", 1),
+    "sales": ("price", "quantity", "单价", "销量", "销售额", "元/件", "件", "元", 1),
+}
 
 
 def sample(kind, previous=None):
@@ -22,6 +30,12 @@ def sample(kind, previous=None):
             config = dict(kind=kind, width=min(width, height), perimeter=2*(width+height))
         elif kind == "map_scale":
             config = dict(kind=kind, denominator=rng.randint(2, 80)*10000, distance=rng.randint(2, 10))
+        elif kind == "solution":
+            config = dict(kind=kind, mass=rng.randint(6, 50)*10, percent=rng.randint(2, 50))
+        elif kind == "wave":
+            config = dict(kind=kind, frequency=rng.randint(2, 20), wavelength=rng.randint(2, 10))
+        elif kind == "sales":
+            config = dict(kind=kind, price=rng.randint(2, 50), quantity=rng.randint(2, 20))
         elif kind == "binary":
             config = dict(kind=kind, number=rng.randint(2, 254))
         else:
@@ -50,6 +64,17 @@ def task(c, inverse):
         if inverse:
             return [f"图上 {d} cm", "1 : ?", f"实地 {km} km"], "比例尺 1 : N 中的 N 是多少？", n, f"先换成厘米，{km} × 100000 ÷ {d} = {n}"
         return [f"图上 {d} cm", f"1 : {n}", "实地 ? km"], "实地距离是多少 km？", km, f"{d} × {n} ÷ 100000 = {km} km"
+    if c["kind"] in PRODUCTS:
+        first, second, a, b, target, ua, ub, unit, divisor = PRODUCTS[c["kind"]]
+        x, y = c[first], c[second]
+        result = Decimal(x * y) / divisor
+        if inverse:
+            factor = " × 100" if divisor == 100 else ""
+            return ([f"{x} {ua}", f"? {ub}", f"{result} {unit}"], f"{b}是多少（{ub}）？", y,
+                    f"{b}的数值 = {result} ÷ {x}{factor} = {y}（{ub}）")
+        factor = " ÷ 100" if divisor == 100 else ""
+        return ([f"{x} {ua}", f"{y} {ub}", f"? {unit}"], f"{target}是多少（{unit}）？", result,
+                f"{target} = {a} × {b} = {x} × {y}{factor} = {result} {unit}")
     n = c["number"]
     bits = f"{n:08b}"
     terms = " + ".join(str(2**(7-i)) for i, b in enumerate(bits) if b == "1")

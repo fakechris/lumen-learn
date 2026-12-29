@@ -53,6 +53,24 @@ label span { min-width:72px; text-align:right; font-weight:600 }
     <text id="scale" x="230" y="160"></text>
     <text id="length" y="111"></text>
   </g>
+  <g id="solution" text-anchor="middle">
+    <text x="230" y="26">质量组成（克）</text>
+    <rect x="30" y="50" width="400" height="70" rx="6" fill="#bce3f6"/>
+    <rect id="solute" x="30" y="50" height="70" fill="#087c79"/>
+    <text id="composition" x="230" y="155"></text>
+  </g>
+  <g id="wave" text-anchor="middle">
+    <text id="period" x="230" y="25"></text>
+    <path d="M30 94H430" stroke="#afbfca"/>
+    <path id="trace" fill="none" stroke="#087c79" stroke-width="3"/>
+    <text x="230" y="171">水平范围 10 m · 同一时刻的波形</text>
+  </g>
+  <g id="sales" text-anchor="middle">
+    <text x="230" y="23">每列代表一件商品，高度表示单价</text>
+    <path d="M30 145H430" stroke="#afbfca"/>
+    <path id="bars" fill="#087c79"/>
+    <text id="units" x="230" y="171"></text>
+  </g>
   <g id="bits" text-anchor="middle">
     <text x="230" y="26">位权 · 从高位到低位</text>
     <text x="230" y="166" id="weights"></text>
@@ -84,7 +102,25 @@ function draw() {
     value.textContent = input.value + " " + unit;
     input.setAttribute("aria-valuetext",value.textContent);
   }
-  if (config.kind === "map_scale") {
+  if (config.kind === "solution") {
+    const {mass, percent} = state;
+    const solute = mass * percent / 100;
+    byId("solute").setAttribute("width", 4 * percent);
+    byId("composition").textContent = "深色溶质 " + solute + " g · 浅色溶剂 " + mass*(100-percent)/100 + " g";
+    byId("readout").textContent = "溶质质量 = " + mass + " × " + percent + "% = " + solute + " g";
+  } else if (config.kind === "wave") {
+    const {frequency, wavelength} = state;
+    const points = Array.from({length:401}, (_,i) => (30+i)+","+(94-45*Math.sin(2*Math.PI*i/(40*wavelength))));
+    byId("trace").setAttribute("d","M"+points.join(" L"));
+    byId("period").textContent = "频率 " + frequency + " Hz · 波长 " + wavelength + " m";
+    byId("readout").textContent = "波速 = " + frequency + " × " + wavelength + " = " + frequency*wavelength + " m/s";
+  } else if (config.kind === "sales") {
+    const {price, quantity} = state;
+    byId("bars").setAttribute("d",Array.from({length:quantity},(_,i) =>
+      "M"+(32+20*i)+" 145v-"+(2*price)+"h16V145Z").join(" "));
+    byId("units").textContent = quantity + " 件 · 每件 " + price + " 元";
+    byId("readout").textContent = "销售额 = " + price + " × " + quantity + " = " + price*quantity + " 元";
+  } else if (config.kind === "map_scale") {
     const x = 40 + 38 * state.distance;
     byId("route").setAttribute("d", "M40 78H"+x);
     byId("end").setAttribute("cx", x);
@@ -130,9 +166,21 @@ function draw() {
     byId("readout").textContent = "I = U / R = "+u+" / "+r+(u/r === current ? " = " : " ≈ ")+current+" A";
   }
 }
-const group = {perimeter:"rectangle",ohm:"circuit",binary:"bits",map_scale:"map"}[config.kind];
-for (const id of ["rectangle","circuit","bits","map"]) if (id !== group) byId(id).remove();
-if (config.kind === "map_scale") {
+const group = {perimeter:"rectangle",ohm:"circuit",binary:"bits",map_scale:"map"}[config.kind] || config.kind;
+for (const id of ["rectangle","circuit","bits","map","solution","wave","sales"]) if (id !== group) byId(id).remove();
+if (config.kind === "solution") {
+  byId("name").textContent = "溶液质量分数";
+  slider("mass","溶液质量","g",50,500,10);
+  slider("percent","质量分数","%",1,50,1);
+} else if (config.kind === "wave") {
+  byId("name").textContent = "波速";
+  slider("frequency","频率","Hz",1,20,1);
+  slider("wavelength","波长","m",1,10,1);
+} else if (config.kind === "sales") {
+  byId("name").textContent = "销售额";
+  slider("price","单价","元/件",1,50,1);
+  slider("quantity","销量","件",1,20,1);
+} else if (config.kind === "map_scale") {
   byId("name").textContent = "地图比例尺";
   slider("distance","图上距离","cm",1,10,1);
   slider("denominator","分母","",10000,1000000,10000);

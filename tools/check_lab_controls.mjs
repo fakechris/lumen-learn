@@ -41,6 +41,16 @@ try {
   await map.getByText("实地距离 = 5 × 200000 cm = 10 km").waitFor();
   await map.locator("#reset").click();
   assert.match(await map.locator("#readout").innerText(), /= 3 km/);
+  for (const [config, changes, expected, original] of [
+    [{kind:"wave", frequency:5, wavelength:7}, [{frequency:2},{wavelength:9}], "18 m/s", "35 m/s"],
+    [{kind:"solution", mass:130, percent:7}, [{mass:250},{percent:15}], "37.5 g", "9.1 g"],
+    [{kind:"sales", price:12, quantity:8}, [{price:20},{quantity:5}], "100 元", "96 元"],
+  ]) {
+    const lab = await mount(config, changes);
+    await lab.locator("#readout").filter({hasText:"= " + expected}).waitFor();
+    await lab.locator("#reset").click();
+    assert.ok((await lab.locator("#readout").textContent()).endsWith("= " + original));
+  }
   const bits = await mount({kind:"binary", number:13}, [{number:0},{number:255}]);
   await bits.getByText("11111111₂ = 255₁₀").waitFor();
   await bits.locator("#reset").click();
