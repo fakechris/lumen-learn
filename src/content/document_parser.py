@@ -42,7 +42,18 @@ class Section(BaseModel):
         return bool(re.search(r"(\$|\\begin\{|\\frac|\\vec)", self.content))
 
 
+class LessonSource(BaseModel):
+    title: str
+    url: str = ""
+    track: str = ""
+    pdf: str = ""
+    section_ids: List[str] = Field(default_factory=list)
+    supplements: List[str] = Field(default_factory=list)
+    starts: List[float] = Field(default_factory=list)
+
+
 class ParsedDocument(BaseModel):
+    lesson_sources: List[LessonSource] = Field(default_factory=list)
     document_id: str
     title: str
     raw_markdown: str

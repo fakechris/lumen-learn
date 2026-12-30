@@ -110,10 +110,23 @@ export class Whiteboard {
     const cap = document.createElement("div");
     cap.className = "caption";
     cap.textContent = title || "";
-    const frame = createWidgetFrame({ html, title });
+    let frame = createWidgetFrame({ html, title });
     el.append(frame, cap);
     const item = this._place(el, layout, gate, "widget", uid);
     item.postControl = frame.hkPost;
+    if (document.body.classList.contains("with-source")) {
+      const reset = document.createElement("button");
+      reset.className = "chip reset-experiment";
+      reset.textContent = "复原实验";
+      reset.onclick = () => {
+        // Recreate the sandbox even when a generated experiment has no reset API.
+        const original = createWidgetFrame({ html, title });
+        frame.replaceWith(original);
+        frame = original;
+        item.postControl = frame.hkPost;
+      };
+      cap.append(" ", reset);
+    }
     item.controls = (controls || []).map((c) => ({ ...c, applied: false }));
     this.items.set(uid, item);
     if (gate == null) this._reveal(item, 0);
@@ -235,6 +248,13 @@ export class Whiteboard {
    *  becomes the first on screen and the new one the second (one column of context kept). */
   _fitVisible(item) {
     const vp = this.viewport;
+    // Source lessons flow in one responsive column, independent of the packed coordinates.
+    if (document.body.classList.contains("with-source")) {
+      const card = item.el.getBoundingClientRect(), view = vp.getBoundingClientRect();
+      const delta = Math.min(card.top - view.top - 14, Math.max(0, card.bottom - view.bottom + 14));
+      if (delta) vp.scrollBy({ top: delta, behavior: "smooth" });
+      return;
+    }
     const dock = 170;
     let top = vp.scrollTop, left = vp.scrollLeft;
     if (item.y + item.h + dock > top + vp.clientHeight) top = item.y + item.h + dock - vp.clientHeight;

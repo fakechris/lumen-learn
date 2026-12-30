@@ -33,6 +33,49 @@ export LUMEN_COURSES_ROOT="$PWD/lumen-learn-class/courses"   # serve its course 
 
 A tiny synthetic demo course ships here (`examples/courses/course_demo`) so the UI is never empty; real content comes from the companion repo or your own generation.
 
+## Generate a source-linked course
+
+On the author server, configure an LLM and open `/?create=guided` or select
+**从讲义生成 → 原课对照**. Add lectures in order. Timed inputs accept Lumen Pod
+JSON, a timed cue array, WebVTT or SRT. An optional HTTPS link opens the original.
+A video URL alone does not supply a transcript. PDF, Markdown, text, Python and
+Notebook files can form separate lectures. Tick the attachment box on a Notebook,
+code or text row following a timed lecture to align it to that lecture's lessons.
+The importer reads source text and stored PNG figures without executing uploaded code.
+Only upload materials you can share with the configured model and course learners.
+
+Review lesson goals, references and planned experiments before building. Coverage
+counts assigned source fragments, not semantic completeness. Each generated lesson
+has a prediction, problem setup, derivation, open task, worked check and separate
+transfer exercise. Audio uses the configured TTS engine. Failed coverage or final
+QA stops the guided build. Retrying the same reviewed plan can reuse compiled steps
+with matching lesson settings and existing media. The ordinary single-document
+workflow remains available without an LLM.
+
+The same multipart `POST /api/v1/ingest` accepts ordered `sources`, optional
+parallel `links` (empty for local files), and zero-based `attachments` indices.
+Pass the returned `doc_key` through the existing plan and build jobs in `llm` mode.
+Python callers can use `ContentPipeline.ingest_sources([(path, display_name, url), ...],
+title, attachments=[1])`, then await `plan(key, doc)` and `build(doc, plan)`.
+Serve the resulting output root to learners using the student listener.
+
+## Video study
+
+Add a `watch.json` file alongside `course_structure.json` to link source material to native whiteboard lessons.
+The manifest contains a `sources` array validated by `src/content/watch.py`. Each unit's
+`sid` identifies an existing lesson and uses its normal exercises and grading.
+Use seconds for `start`. Set `follow` to false for supplemental units that revisit a clip.
+A source's optional `track` names a sibling JSON file containing timed cues or a Lumen Pod
+episode or transcript. Set `language` to the Pod translation key. For a paper, place
+`reading.pdf` beside the manifest and set `pdf` to true. Keep source materials outside this repo.
+
+Open `/?course=<course_id>` or `/?course=<course_id>&lesson=<sid>`. The board owns teaching, questions, labs and exercise progress. The collapsible source panel reads optional unit `reading` entries (title, text, optional inline image) and a one-based PDF `page`. Crossing a time anchor suggests a lesson without replacing an unanswered question. Local audio, video and temporary Pod imports stay in
+the browser. Position and notes use the server learner identity. For videos with embedding
+disabled, set `external_only` to true. Use the independent clock or optionally load
+`tools/video-companion` as an unpacked Chrome extension. The extension supports the classroom
+at `http://127.0.0.1:18777/`. Open one matching YouTube watch tab in the same
+browser, then connect from the classroom to follow playback or seek by clicking a cue.
+
 ## Quick start
 
 ```bash

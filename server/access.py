@@ -22,7 +22,7 @@ def identity(headers):
 
 _STUDENT = re.compile(
     r"/api/v1/(?:capabilities|grade|labs/[0-9]+(?:/answer)?|tts|papers/import|mistakes/[0-9]+/(?:drill|check|transfer)|transfer/[0-9]+/submit|exams/[0-9a-f]+/submit"
-    r"|courses(?:/[^/]+(?:/(?:study|labs|sprint|recall|mastery|profile|exam|papers/analyze|concept_map|cheatsheet"
+    r"|courses(?:/[^/]+(?:/(?:study|watch(?:/paper)?|labs|sprint|recall|mastery|profile|exam|papers/analyze|concept_map|cheatsheet"
     r"|sessions/[^/]+(?:/(?:exercises|entry(?:/answer)?|feynman/(?:start|turn|summary)))?))?)?)"
 )
 

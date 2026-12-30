@@ -244,7 +244,53 @@ async def get_course(course_id: str):
     course = store.get_course(course_id)
     if not course:
         raise HTTPException(404, "course not found")
-    return course.model_dump(mode="json")
+    data = course.model_dump(mode="json")
+    data["has_video_class"] = os.path.isfile(os.path.join(store._course_dir(course_id), "watch.json"))
+    return data
+
+
+@app.get("/api/v1/courses/{course_id}/watch")
+async def video_lesson(course_id: str, request: Request, response: Response):
+    from src.content.watch import load
+    course = store.get_course(course_id)
+    if not course:
+        raise HTTPException(404, "课程不存在")
+    try:
+        sources = await asyncio.to_thread(load, store._course_dir(course_id), course)
+    except FileNotFoundError:
+        raise HTTPException(404, "课程未配置视频或字幕文件缺失")
+    except (ValueError, KeyError, TypeError, AttributeError):
+        raise HTTPException(422, "请检查视频课件、时间轴和小节编号")
+    learner = _learner_id(request, response)
+    return dict(title=course.title, sources=sources,
+                notes=get_db(OUTPUT_ROOT).video_notes(learner, course_id))
+
+
+@app.get("/api/v1/courses/{course_id}/watch/paper")
+async def watch_paper(course_id: str, index: int = 0):
+    from pathlib import Path
+    root = store._course_dir(course_id)
+    if root:
+        path = Path(root) / (f"reading_{index}.pdf" if index else "reading.pdf")
+        if path.is_file() and not path.is_symlink():
+            return FileResponse(path, media_type="application/pdf")
+    raise HTTPException(404, "未附带论文")
+
+
+class VideoNote(BaseModel, allow_inf_nan=False):
+    sid: str
+    position: float = Field(ge=0)
+    note: str = Field(max_length=10000)
+
+
+@app.put("/api/v1/courses/{course_id}/watch")
+async def video_note(course_id: str, body: VideoNote, request: Request, response: Response):
+    course = store.get_course(course_id)
+    if not course or body.sid not in {s.session_id for s in course.all_sessions()}:
+        raise HTTPException(404, "小节不存在")
+    get_db(OUTPUT_ROOT).save_video_note(_learner_id(request, response), course_id,
+                                      body.sid, body.note, body.position)
+    return {"ok": True}
 
 
 @app.get("/api/v1/courses/{course_id}/sessions/{session_id}")
@@ -1059,10 +1105,36 @@ def _doc_summary(key: str, doc) -> dict:
 
 
 @app.post("/api/v1/ingest")
-async def ingest(file: Optional[UploadFile] = File(None), content: Optional[str] = Form(None),
+async def ingest(file: Optional[UploadFile] = File(None), sources: Optional[List[UploadFile]] = File(None),
+                 attachments: Optional[List[int]] = Form(None), links: Optional[List[str]] = Form(None),
+                 content: Optional[str] = Form(None),
                  title: Optional[str] = Form(None)):
     """Parse an uploaded PDF/Markdown file or pasted text into sections and figures."""
     pipeline = ContentPipeline(OUTPUT_ROOT, llm=llm, tts=tts, mode="auto")
+    if sources:
+        if file or content or len(sources) > 32 or (links and len(links) != len(sources)):
+            raise HTTPException(400, "请按顺序提供最多 32 份素材及对应原课链接")
+        import tempfile
+        with tempfile.TemporaryDirectory(dir=UPLOAD_DIR) as tmp:
+            files = []
+            for i, upload in enumerate(sources):
+                name = os.path.basename(upload.filename or "source")
+                path = os.path.join(tmp, f"{i}_{name}")
+                with open(path, "wb") as out:
+                    while part := await upload.read(1024 * 1024):
+                        out.write(part)
+                files.append((path, name, links[i].strip() if links else ""))
+            try:
+                key, doc = await asyncio.to_thread(pipeline.ingest_sources, files, title, attachments or ())
+            except Exception as e:
+                raise HTTPException(400, f"素材解析失败 {e}") from e
+        locations = {}
+        for src in doc.lesson_sources:
+            for ref in src.supplements:
+                locations[ref] = "配套教材"
+            for ref, start in zip(src.section_ids, src.starts):
+                locations[ref] = f"{src.title} · {int(start)//60}:{int(start)%60:02d}" if src.track else src.title
+        return {**_doc_summary(key, doc), "locations":locations}
     if file is not None:
         safe = os.path.basename(file.filename or "upload")
         path = os.path.join(UPLOAD_DIR, f"{uuid.uuid4().hex[:8]}_{safe}")
@@ -1133,6 +1205,12 @@ async def build_course(req: BuildRequest):
     doc = pipeline.docs.load(req.doc_key)
     if doc is None:
         raise HTTPException(404, "document not found; ingest first")
+    if doc.lesson_sources:
+        from src.content.guided import validate
+        try:
+            validate(doc, plan)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
     pipeline.docs.save_plan(req.doc_key, plan)
 
     async def run() -> None:

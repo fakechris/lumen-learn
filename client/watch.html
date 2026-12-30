@@ -1,0 +1,13 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<title>Lumen Learn</title>
+<script>
+  const params = new URLSearchParams(location.search);
+  const target = new URL("/", location.origin);
+  if (params.has("course")) target.searchParams.set("course", params.get("course"));
+  target.searchParams.set("lesson", params.get("lesson") || location.hash.slice(1) || "unit_01");
+  location.replace(target);
+</script>
+<a href="/">回到 Lumen Learn</a>
+</html>
